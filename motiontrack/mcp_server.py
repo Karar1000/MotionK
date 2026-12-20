@@ -7,10 +7,18 @@ Claude Code, Antigravity, Codex, Cursor, or any MCP client to call MotionK tools
 
 Exposed tools:
   - check_environment: inspect Python deps, CUDA GPU/VRAM, Playwright, and third_party trackers
-  - track_clip:        run track3d.py on a 3D shot config with allowlisted --stage
+  - track_clip:        launch track3d.py as a background job (returns job_id immediately)
+  - job_status:        query state, last ~40 log lines, and outputs of a background job
+  - job_cancel:        terminate a running background job
   - record_website:    capture a URL on a frozen stepped clock (Capture Bundle v1, P6)
   - analyse_website:   analyse a Capture Bundle v1 into CSS/GSAP + per-element re-render score (P7)
   - export_gsap:       return generated GSAP + CSS code and scores from a bundle or URL
+
+Safety:
+  - All subprocesses use fixed argument lists (never shell=True).
+  - Non-empty existing out_dir directories are refused unless overwrite=True.
+  - When MOTIONK_WORKSPACE is set, every resolved path must stay inside it.
+  - URLs are strictly allowlisted to http://, https://, and file:// schemes.
 """
 import contextlib
 import json
@@ -18,7 +26,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
@@ -26,8 +36,150 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 PROTOCOL_VERSION = '2024-11-05'
-SERVER_INFO = {'name': 'motionk', 'version': '0.1.0'}
+SERVER_INFO = {'name': 'motionk', 'version': '0.2.0'}
 ALLOWED_STAGES = ('all', 'masks', 'tracks', 'solve', 'review')
+ALLOWED_URL_SCHEMES = ('http', 'https', 'file')
+DEFAULT_ASYNC_FRAME_THRESHOLD = 120
+
+# In-memory registry of active/recent jobs (persisted metadata also lives in cache/mcp_jobs/)
+_JOBS = {}  # job_id -> {'proc': Popen|None, 'meta': dict, 'meta_path': str, 'log_fh': file|None}
+
+
+def _jobs_index_dir():
+    d = os.path.join(ROOT, 'cache', 'mcp_jobs')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _resolve_path(path_str):
+    """Resolve path and enforce MOTIONK_WORKSPACE boundary if configured."""
+    resolved = os.path.realpath(os.path.abspath(str(path_str)))
+    ws = (os.environ.get('MOTIONK_WORKSPACE') or '').strip()
+    if ws:
+        ws_real = os.path.realpath(os.path.abspath(ws))
+        try:
+            common = os.path.commonpath([ws_real, resolved])
+        except ValueError:
+            common = ''
+        if common != ws_real:
+            raise PermissionError(f'Path {resolved!r} escapes MOTIONK_WORKSPACE ({ws_real!r})')
+    return resolved
+
+
+def _check_out_dir(out_dir, overwrite=False):
+    """Resolve out_dir and refuse clobbering a non-empty existing directory unless overwrite=True."""
+    resolved = _resolve_path(out_dir)
+    if os.path.exists(resolved):
+        if not os.path.isdir(resolved):
+            raise FileExistsError(f'out_dir exists and is not a directory: {resolved}')
+        if not overwrite and any(os.scandir(resolved)):
+            raise FileExistsError(
+                f'Refusing to overwrite non-empty directory {resolved!r}; pass overwrite=true to allow.'
+            )
+    return resolved
+
+
+def _validate_url(url):
+    """Enforce http / https / file URL scheme allowlist."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError('URL must be a non-empty string')
+    parsed = urlparse(url.strip())
+    scheme = (parsed.scheme or '').lower()
+    if scheme not in ALLOWED_URL_SCHEMES:
+        raise ValueError(f'Disallowed URL scheme {scheme!r}; allowed schemes: {", ".join(ALLOWED_URL_SCHEMES)}')
+    return url.strip()
+
+
+def _tail_lines(path, n=40):
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
+        return lines[-n:]
+    except OSError:
+        return []
+
+
+def _save_job_meta(meta, meta_path):
+    os.makedirs(os.path.dirname(meta_path), exist_ok=True)
+    Path(meta_path).write_text(json.dumps(meta, indent=2), encoding='utf-8')
+
+
+def _start_job(kind, cmd, log_dir, extra_meta=None):
+    """Launch a background subprocess job with a persistent log file and metadata JSON."""
+    os.makedirs(log_dir, exist_ok=True)
+    job_id = f'{kind}_{uuid.uuid4().hex[:10]}'
+    log_path = os.path.join(log_dir, f'mcp_job_{job_id}.log')
+    meta_path = os.path.join(_jobs_index_dir(), f'{job_id}.json')
+
+    log_fh = open(log_path, 'w', encoding='utf-8')
+    proc = subprocess.Popen(
+        cmd,
+        cwd=ROOT,
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    meta = {
+        'job_id': job_id,
+        'kind': kind,
+        'pid': proc.pid,
+        'state': 'running',
+        'returncode': None,
+        'log_path': log_path,
+        **(extra_meta or {}),
+    }
+    _save_job_meta(meta, meta_path)
+    _JOBS[job_id] = {'proc': proc, 'meta': meta, 'meta_path': meta_path, 'log_fh': log_fh}
+    return dict(meta)
+
+
+def _refresh_job(job_id):
+    entry = _JOBS.get(job_id)
+    if entry is not None:
+        proc = entry['proc']
+        meta = entry['meta']
+        if proc is not None and meta['state'] == 'running':
+            rc = proc.poll()
+            if rc is not None:
+                meta['returncode'] = rc
+                meta['state'] = 'done' if rc == 0 else 'error'
+                if entry['log_fh'] is not None:
+                    try:
+                        entry['log_fh'].close()
+                    except Exception:
+                        pass
+                    entry['log_fh'] = None
+                _save_job_meta(meta, entry['meta_path'])
+        out = dict(meta)
+        out['log_tail'] = _tail_lines(meta.get('log_path'), 40)
+        if 'motion_path' in out:
+            out['motion_exists'] = bool(out['motion_path'] and os.path.isfile(out['motion_path']))
+        return out
+
+    # Fallback: read persisted job metadata from disk (survives server restart)
+    meta_path = os.path.join(_jobs_index_dir(), f'{job_id}.json')
+    if not os.path.isfile(meta_path):
+        raise KeyError(f'Unknown job_id: {job_id!r}')
+    meta = json.loads(Path(meta_path).read_text(encoding='utf-8'))
+    if meta.get('state') == 'running':
+        # Check if PID is still alive
+        pid = meta.get('pid')
+        alive = False
+        if pid:
+            try:
+                os.kill(int(pid), 0)
+                alive = True
+            except OSError:
+                alive = False
+        if not alive:
+            meta['state'] = 'unknown_exited'
+    out = dict(meta)
+    out['log_tail'] = _tail_lines(meta.get('log_path'), 40)
+    if 'motion_path' in out:
+        out['motion_exists'] = bool(out['motion_path'] and os.path.isfile(out['motion_path']))
+    return out
+
 
 TOOLS = [
     {
@@ -41,7 +193,10 @@ TOOLS = [
     },
     {
         'name': 'track_clip',
-        'description': 'Run the MotionK 3D rigid object tracker (track3d.py) on a shot config JSON.',
+        'description': (
+            'Start the MotionK 3D rigid object tracker (track3d.py) as an async background job '
+            'and return job_id immediately. Poll with job_status(job_id) or stop with job_cancel(job_id).'
+        ),
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -63,8 +218,35 @@ TOOLS = [
         },
     },
     {
+        'name': 'job_status',
+        'description': 'Check the state, last ~40 log lines, and output paths of a background MotionK job.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'job_id': {'type': 'string', 'description': 'Job ID returned by track_clip/record_website/analyse_website.'},
+            },
+            'required': ['job_id'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'job_cancel',
+        'description': 'Terminate a running background MotionK job.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'job_id': {'type': 'string', 'description': 'Job ID to cancel.'},
+            },
+            'required': ['job_id'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'record_website',
-        'description': 'Record a URL on a frozen, stepped CDP clock into a Capture Bundle v1 directory (P6).',
+        'description': (
+            'Record a URL (http/https/file) on a frozen, stepped CDP clock into a Capture Bundle v1 directory (P6). '
+            'Runs as a background job automatically when frame_count > 120 or async_job=true.'
+        ),
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -77,6 +259,8 @@ TOOLS = [
                 'dpr': {'type': 'number', 'default': 1.0},
                 'inputs': {'type': 'array', 'items': {'type': 'object'}, 'description': 'Optional input events.'},
                 'random_seed': {'type': 'integer', 'default': 1},
+                'overwrite': {'type': 'boolean', 'default': False, 'description': 'Allow writing into a non-empty out_dir.'},
+                'async_job': {'type': 'boolean', 'default': False, 'description': 'Run asynchronously and return job_id.'},
             },
             'required': ['url', 'out_dir'],
             'additionalProperties': False,
@@ -92,6 +276,8 @@ TOOLS = [
                 'out_dir': {'type': 'string', 'description': 'Optional output directory (default: <bundle_dir>/analysis).'},
                 'verify': {'type': 'boolean', 'default': True, 'description': 'Run P6 re-render verification loop.'},
                 'px_tol': {'type': 'number', 'default': 0.5, 'description': 'Target max element rect error in px.'},
+                'overwrite': {'type': 'boolean', 'default': False, 'description': 'Allow writing into a non-empty out_dir.'},
+                'async_job': {'type': 'boolean', 'default': False, 'description': 'Run asynchronously and return job_id.'},
             },
             'required': ['bundle_dir'],
             'additionalProperties': False,
@@ -104,7 +290,7 @@ TOOLS = [
             'type': 'object',
             'properties': {
                 'bundle_dir': {'type': 'string', 'description': 'Existing Capture Bundle v1 directory.'},
-                'url': {'type': 'string', 'description': 'Optional URL to record and analyse in one call (if bundle_dir omitted).'},
+                'url': {'type': 'string', 'description': 'Optional URL (http/https/file) to record and analyse in one call.'},
                 'fps': {'type': 'number', 'default': 60},
                 'frame_count': {'type': 'integer', 'default': 60},
                 'width': {'type': 'integer', 'default': 1280},
@@ -155,43 +341,98 @@ def _tool_check_environment(_args):
 
 
 def _tool_track_clip(args):
-    cfg_path = os.path.abspath(args['config'])
+    cfg_path = _resolve_path(args['config'])
     if not os.path.isfile(cfg_path):
         raise FileNotFoundError(f'Config file not found: {cfg_path}')
     stage = args.get('stage', 'all')
     if stage not in ALLOWED_STAGES:
         raise ValueError(f'Invalid stage {stage!r}; expected one of {ALLOWED_STAGES}')
 
+    cfg = json.loads(Path(cfg_path).read_text(encoding='utf-8'))
+    base = os.path.dirname(cfg_path)
+    P = lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
+    cache_dir = _resolve_path(P(cfg.get('cache', 'cache')))
+    motion_path = None
+    if 'out' in cfg and 'motion' in cfg['out']:
+        motion_path = _resolve_path(P(cfg['out']['motion']))
+
     cmd = [sys.executable, os.path.join(ROOT, 'track3d.py'), cfg_path, '--stage', stage]
     if args.get('no_tracks'):
         cmd.append('--no-tracks')
 
-    res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    cfg = json.loads(Path(cfg_path).read_text(encoding='utf-8'))
-    motion_path = None
-    if 'out' in cfg and 'motion' in cfg['out']:
-        mp = cfg['out']['motion']
-        motion_path = mp if os.path.isabs(mp) else os.path.normpath(os.path.join(os.path.dirname(cfg_path), mp))
+    return _start_job(
+        'track_clip',
+        cmd,
+        log_dir=cache_dir,
+        extra_meta={'config': cfg_path, 'stage': stage, 'motion_path': motion_path},
+    )
 
-    return {
-        'returncode': res.returncode,
-        'config': cfg_path,
-        'stage': stage,
-        'motion_path': motion_path,
-        'motion_exists': bool(motion_path and os.path.isfile(motion_path)),
-        'stdout_tail': res.stdout[-2000:],
-        'stderr_tail': res.stderr[-2000:],
-    }
+
+def _tool_job_status(args):
+    return _refresh_job(args['job_id'])
+
+
+def _tool_job_cancel(args):
+    job_id = args['job_id']
+    entry = _JOBS.get(job_id)
+    if entry is None:
+        raise KeyError(f'Active job not found in this server process: {job_id!r}')
+    proc = entry['proc']
+    meta = entry['meta']
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+    meta['state'] = 'canceled'
+    meta['returncode'] = proc.returncode if proc is not None else meta.get('returncode')
+    if entry['log_fh'] is not None:
+        try:
+            entry['log_fh'].close()
+        except Exception:
+            pass
+        entry['log_fh'] = None
+    _save_job_meta(meta, entry['meta_path'])
+    out = dict(meta)
+    out['log_tail'] = _tail_lines(meta.get('log_path'), 40)
+    return out
 
 
 def _tool_record_website(args):
+    url = _validate_url(args['url'])
+    out_dir = _check_out_dir(args['out_dir'], overwrite=bool(args.get('overwrite', False)))
+    frame_count = int(args.get('frame_count', 60))
+    use_async = bool(args.get('async_job', False)) or frame_count > DEFAULT_ASYNC_FRAME_THRESHOLD
+
+    if use_async:
+        os.makedirs(out_dir, exist_ok=True)
+        cmd = [
+            sys.executable, '-m', 'motiontrack.web.recorder', 'record',
+            url, out_dir,
+            '--fps', str(args.get('fps', 60)),
+            '--frames', str(frame_count),
+            '--width', str(args.get('width', 1440)),
+            '--height', str(args.get('height', 900)),
+            '--dpr', str(args.get('dpr', 1.0)),
+            '--seed', str(args.get('random_seed', 1)),
+        ]
+        if args.get('inputs'):
+            in_path = os.path.join(out_dir, '_mcp_inputs.jsonl')
+            with open(in_path, 'w', encoding='utf-8') as fh:
+                for ev in args['inputs']:
+                    fh.write(json.dumps(ev) + '\n')
+            cmd.extend(['--inputs', in_path])
+        return _start_job('record_website', cmd, log_dir=out_dir, extra_meta={'out_dir': out_dir, 'url': url})
+
     from motiontrack.web.recorder import record_page
 
     out = record_page(
-        args['url'],
-        args['out_dir'],
+        url,
+        out_dir,
         fps=args.get('fps', 60),
-        frame_count=args.get('frame_count', 60),
+        frame_count=frame_count,
         viewport=(args.get('width', 1440), args.get('height', 900)),
         device_pixel_ratio=args.get('dpr', 1.0),
         inputs=args.get('inputs'),
@@ -202,15 +443,38 @@ def _tool_record_website(args):
 
 
 def _tool_analyse_website(args):
+    bundle_dir = _resolve_path(args['bundle_dir'])
+    if not os.path.isdir(bundle_dir):
+        raise FileNotFoundError(f'Bundle directory not found: {bundle_dir}')
+    out_dir = _check_out_dir(
+        args.get('out_dir') or os.path.join(bundle_dir, 'analysis'),
+        overwrite=bool(args.get('overwrite', False)),
+    )
+    manifest_path = os.path.join(bundle_dir, 'manifest.json')
+    frame_count = 0
+    if os.path.isfile(manifest_path):
+        frame_count = int(json.loads(Path(manifest_path).read_text(encoding='utf-8'))['clock']['frame_count'])
+    use_async = bool(args.get('async_job', False)) or frame_count > DEFAULT_ASYNC_FRAME_THRESHOLD
+
+    if use_async:
+        os.makedirs(out_dir, exist_ok=True)
+        cmd = [
+            sys.executable, '-m', 'motiontrack.web.analyser',
+            bundle_dir, out_dir,
+            '--px-tol', str(args.get('px_tol', 0.5)),
+        ]
+        if not args.get('verify', True):
+            cmd.append('--no-verify')
+        return _start_job('analyse_website', cmd, log_dir=out_dir, extra_meta={'bundle_dir': bundle_dir, 'out_dir': out_dir})
+
     from motiontrack.web.analyser import analyse_bundle
 
-    res = analyse_bundle(
-        args['bundle_dir'],
-        args.get('out_dir'),
+    return analyse_bundle(
+        bundle_dir,
+        out_dir,
         verify=bool(args.get('verify', True)),
         px_tol=float(args.get('px_tol', 0.5)),
     )
-    return res
 
 
 def _tool_export_gsap(args):
@@ -220,10 +484,10 @@ def _tool_export_gsap(args):
     bundle_dir = args.get('bundle_dir')
     tmp_ctx = None
     try:
-        if not bundle_dir:
-            url = args.get('url')
-            if not url:
-                raise ValueError('Provide either bundle_dir or url')
+        if bundle_dir:
+            bundle_dir = _resolve_path(bundle_dir)
+        else:
+            url = _validate_url(args.get('url'))
             tmp_ctx = tempfile.TemporaryDirectory(prefix='motionk_mcp_')
             bundle_dir = record_page(
                 url,
@@ -257,6 +521,8 @@ def _tool_export_gsap(args):
 _HANDLERS = {
     'check_environment': _tool_check_environment,
     'track_clip': _tool_track_clip,
+    'job_status': _tool_job_status,
+    'job_cancel': _tool_job_cancel,
     'record_website': _tool_record_website,
     'analyse_website': _tool_analyse_website,
     'export_gsap': _tool_export_gsap,
