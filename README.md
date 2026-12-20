@@ -129,6 +129,16 @@ Runtime for 79 frames × 2 objects:
 - spline finish: about 4 min;
 - review export: about 2 min.
 
+## Speed and architecture plan
+
+Short version:
+
+1. **Now:** Python + PyTorch while the method is still changing.
+2. **Next:** move the solver to the GPU in PyTorch, roughly 10–50× faster, so minutes become seconds.
+3. **Product:** a C++ core with Ceres (like GeoTracker, SynthEyes and DLR's trackers), with Python as the front end.
+
+Full plan, with phases and acceptance tests: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
+
 ## Known limits / good places to improve
 
 - **Speed.** The joint solve is CPU numpy, about 12 min. Moving `pose_lm` / `eval_term` to PyTorch on the GPU should make it 10–50× faster.
