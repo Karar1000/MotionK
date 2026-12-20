@@ -217,19 +217,24 @@ class MeshObject:
         return sel, uv[sel]
 
 
-def raymap(obj, K, rvec, t, W, H, pad=4):
+def raymap(obj, K, rvec, t, W, H, pad=4, crop=False):
     """Ray-cast every pixel of the object's projected box. Returns dict of (H,W) maps:
-    hit (bool), depth (camera z), n (camera-space face normal, facing the camera), X (object space)."""
+    hit (bool), depth (camera z), n (camera-space face normal, facing the camera), X (object space).
+    crop=True: the maps cover only the box (plus `pad`), and out['box'] = (x0, y0) is its corner in the image."""
     uv, z = obj.project(K, rvec, t)
     ok = z > 0
-    out = dict(hit=np.zeros((H, W), bool), depth=np.full((H, W), np.inf),
-               n=np.zeros((H, W, 3)), X=np.full((H, W, 3), np.nan), tri=np.full((H, W), -1, np.int64))
+
+    def empty(h, w, box=(0, 0)):
+        return dict(hit=np.zeros((h, w), bool), depth=np.full((h, w), np.inf), n=np.zeros((h, w, 3)),
+                    X=np.full((h, w, 3), np.nan), tri=np.full((h, w), -1, np.int64), box=box)
     if not ok.any():
-        return out
+        return empty(1, 1) if crop else empty(H, W)
     x0, y0 = np.floor(np.clip(uv[ok].min(0) - pad, 0, [W - 1, H - 1])).astype(int)
     x1, y1 = np.ceil(np.clip(uv[ok].max(0) + pad, 0, [W - 1, H - 1])).astype(int)
     if x1 <= x0 or y1 <= y0:
-        return out
+        return empty(1, 1) if crop else empty(H, W)
+    out = empty(y1 - y0 + 1, x1 - x0 + 1, (x0, y0)) if crop else empty(H, W)
+    ox, oy = (x0, y0) if crop else (0, 0)
     gy, gx = np.mgrid[y0:y1 + 1, x0:x1 + 1]
     pix = np.c_[gx.ravel(), gy.ravel()].astype(float)
     Rc = rodrigues(rvec)
@@ -241,7 +246,7 @@ def raymap(obj, K, rvec, t, W, H, pad=4):
     loc, ri, ti = obj.tm.ray.intersects_location(np.repeat(o_obj[None], len(pix), 0), d_obj, multiple_hits=False)
     if not len(ri):
         return out
-    px = pix[ri].astype(int)
+    px = pix[ri].astype(int) - [ox, oy]
     Xc = obj.scale * loc @ Rc.T + t
     nc = obj.tm.face_normals[ti] @ Rc.T
     flip = (nc * Xc).sum(1) > 0
@@ -250,7 +255,6 @@ def raymap(obj, K, rvec, t, W, H, pad=4):
     out['depth'][px[:, 1], px[:, 0]] = Xc[:, 2]
     out['n'][px[:, 1], px[:, 0]] = nc
     out['X'][px[:, 1], px[:, 0]] = loc
-    out['tri'] = np.full((H, W), -1, np.int64)
     out['tri'][px[:, 1], px[:, 0]] = ti
     return out
 

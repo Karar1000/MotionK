@@ -26,22 +26,29 @@ def crease_samples(obj, K, rvec, t, W, H, down=2, step=3, angle_deg=25.0, border
     Kd[0, 0] /= down; Kd[1, 1] /= down
     Kd[0, 2] = (K[0, 2] + 0.5) / down - 0.5
     Kd[1, 2] = (K[1, 2] + 0.5) / down - 0.5
-    rm = raymap(obj, Kd, rvec, t, w, h)
+    # ray-cast and find feature lines on the object's box only (exact: the box has a non-hit margin, so nothing
+    # outside it can be a feature line), then work in full-image coordinates
+    rm = raymap(obj, Kd, rvec, t, w, h, crop=True)
     if not rm['hit'].any():
         return np.zeros((0, 3)), np.zeros((0, 2))
+    bx, by = rm['box']
     fl = feature_lines(rm, angle_deg) > 0
     inner = cv2.erode(rm['hit'].astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     fl &= inner
-    ys, xs = np.nonzero(fl)
+    cys, cxs = np.nonzero(fl)
+    xs, ys = cxs + bx, cys + by
     keep = ((xs + 2 * ys) % step) == 0
     xs, ys = xs[keep], ys[keep]
     ok = (xs > border // down) & (xs < w - border // down) & (ys > border // down) & (ys < h - border // down)
     xs, ys = xs[ok], ys[ok]
     if not len(xs):
         return np.zeros((0, 3)), np.zeros((0, 2))
-    # across-line direction from the gradient of a shading proxy (camera-space normal)
-    nz = rm['n'][..., 0] * 0.3 + rm['n'][..., 1] * 0.5 - rm['n'][..., 2]
-    nz = np.where(rm['hit'], nz, 0).astype(np.float32)
+    # across-line direction from the gradient of a shading proxy (camera-space normal); computed on the full
+    # image so blur borders behave exactly as before
+    hh, ww = rm['hit'].shape
+    nzc = rm['n'][..., 0] * 0.3 + rm['n'][..., 1] * 0.5 - rm['n'][..., 2]
+    nz = np.zeros((h, w), np.float32)
+    nz[by:by + hh, bx:bx + ww] = np.where(rm['hit'], nzc, 0)
     nz = cv2.GaussianBlur(nz, (0, 0), 1.2)
     gx = cv2.Sobel(nz, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(nz, cv2.CV_32F, 0, 1, ksize=3)
@@ -49,8 +56,8 @@ def crease_samples(obj, K, rvec, t, W, H, down=2, step=3, angle_deg=25.0, border
     nrm = np.linalg.norm(d, axis=1)
     good = nrm > 1e-4
     xs, ys, d = xs[good], ys[good], d[good] / nrm[good, None]
-    tri = rm['tri'][ys, xs]
-    loc = rm['X'][ys, xs]
+    tri = rm['tri'][ys - by, xs - bx]
+    loc = rm['X'][ys - by, xs - bx]
     Xr = obj.rest_of(loc, tri)
     if snap:
         Xr, d = snap_to_creases(obj, Xr, d, K, rvec, t, angle_deg, radius_px=1.5 * down)

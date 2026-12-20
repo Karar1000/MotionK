@@ -19,4 +19,9 @@ Pipeline (3D rigid objects with a mesh):
 solve a similarity/affine/homography per element instead of a mesh pose
 (see planar2d.py).
 """
+import os as _os
+# The solver does thousands of small dense solves (6F x 6F). A multi-threaded BLAS makes each one up to ~300x slower
+# (thread wake-up per call: 104 ms vs 0.34 ms for 180x180 on a 20-thread CPU), so default it to one thread.
+# Must run before NumPy is imported; set OPENBLAS_NUM_THREADS yourself to override. (MKL is left alone: torch uses it.)
+_os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 __version__ = "0.1"
