@@ -121,6 +121,7 @@ def test_rigid_round_trip_is_exact(tmp_path):
     Rc = rigid.matrix_from_quat(qc)
     assert np.allclose(Rc @ [0, 0, -1], [0, 0, -1]) and np.allclose(Rc @ [0, 1, 0], [0, 1, 0])  # GL axes
     assert np.allclose(spec.arr(rigid.channel(doc2, 'camera.translation')['samples']['v']), [0, 0, 3.0])
+    assert rigid.channel(doc2, 'camera.rotation')['provenance']['origin'] == 'declared'     # given, not solved
 
 
 # ---------------------------------------------------------------- web round trip

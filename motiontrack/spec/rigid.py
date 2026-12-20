@@ -103,7 +103,7 @@ def from_motion_io(mt, generator='MotionK', method='MotionK model-based solve', 
         for prop, typ, unit, vals in (('translation', 'vec3', 'm', C), ('rotation', 'quat', '1', qc)):
             doc['channels'].append({'id': f'camera.{prop}', 'target': 'camera', 'property': prop, 'type': typ,
                                     'unit': unit, 'samples': {'t': t[:1].copy(), 'v': np.asarray(vals).reshape(-1)},
-                                    'provenance': {'origin': 'measured', 'method': 'camera from the shot setup'}})
+                                    'provenance': {'origin': 'declared', 'method': 'camera given by the shot setup, not solved'}})
     if quality:
         doc['quality'] = {'per_entity': quality}
     return doc
