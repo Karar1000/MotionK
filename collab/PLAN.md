@@ -28,7 +28,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | antigravity | doing | p8-pin-tool | Local web UI (`motiontrack/pin_tool.py` + `pin_tool.html`) for frame/mesh pin picking, scrubbing, saving to config, and re-solving |
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | open | todo | — | So Claude, Codex or other agents can call it |
 | P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | done | main | `scripts/setup.py` + tests merged to `main` after RTX 4080 check & 4 review fixes |
-| P11 | Crease-edge accuracy: snap crease samples to the mesh's true sharp edges + nearest-peak matching (fixes the P4 bias) | claude | in progress | p11-crease-snap | At the true pose the crease error dropped from 1.32 px (bias −0.49) to 0.18 px (bias +0.004); full P4 rerun pending |
+| P11 | Crease-edge accuracy: snap crease samples to the mesh's true sharp edges + nearest-peak matching (fixes the P4 bias) | claude | in progress | p11-crease-snap | Pushed (opt-in). Crease bias at truth −0.49→+0.004 px. P4 real trackers 1.10°→0.51°, 1.99→1.30 mm; remaining tilt+depth under investigation |
 
 ## Decisions
 
