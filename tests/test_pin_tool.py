@@ -137,6 +137,40 @@ def test_pin_tool_http_workflow(tmp_path):
         assert len(saved_cfg['objects'][0]['pins']) == 1
         assert saved_cfg['objects'][0]['pins'][0]['frame'] == 2
         assert saved_cfg['objects'][0]['pins'][0]['uv'] == [165.0, 92.0]
+        assert saved_cfg['objects'][0]['pins'][0]['source'] == 'pin_tool'
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_pin_tool_safety_and_readonly(tmp_path):
+    """Verify loopback-only host enforcement and read-only overlay mode (403 on mutations)."""
+    import pytest
+
+    cfg_path = _make_tiny_shot(tmp_path)
+    with pytest.raises(ValueError, match='loopback'):
+        create_server(str(cfg_path), host='0.0.0.0', port=0)
+
+    srv, _ = create_server(str(cfg_path), host='127.0.0.1', port=0, read_only=True)
+    port = srv.server_address[1]
+    base = f'http://127.0.0.1:{port}'
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        code, info = _http_json(f'{base}/api/info')
+        assert code == 200 and info['read_only'] is True
+
+        # Frame overlay scrubbing still works in read-only mode
+        with urllib.request.urlopen(f'{base}/api/frame/0?overlay=1', timeout=5) as resp:
+            assert resp.status == 200
+
+        # Mutating endpoints return 403
+        for path, body in (('/api/pins', {'object': 'box', 'frame': 0, 'uv': [0, 0], 'X': [0, 0, 0]}),
+                           ('/api/save', {}),
+                           ('/api/resolve', {})):
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                _http_json(f'{base}{path}', method='POST', body=body)
+            assert exc.value.code == 403
     finally:
         srv.shutdown()
         srv.server_close()

@@ -117,6 +117,13 @@ async function loadInfo() {
   const res = await fetch('/api/info');
   state.info = await res.json();
   document.getElementById('shotName').textContent = state.info.config;
+  if (state.info.read_only) {
+    document.getElementById('saveBtn').style.display = 'none';
+    document.getElementById('resolveBtn').style.display = 'none';
+    document.getElementById('modeSel').disabled = true;
+    document.getElementById('statusBadge').textContent = 'read-only overlay';
+    setMsg('Read-only overlay mode: scrub frames to inspect the solve.');
+  }
   const sel = document.getElementById('objSel');
   sel.innerHTML = '';
   for (const name of state.info.objects) {

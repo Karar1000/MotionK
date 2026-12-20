@@ -35,9 +35,10 @@ HTML_PATH = os.path.join(HERE, 'pin_tool.html')
 class PinToolSession:
     """In-memory shot state for the Pin Tool: frames, meshes, poses, pins, save, and re-solve."""
 
-    def __init__(self, cfg_path):
+    def __init__(self, cfg_path, read_only=False):
         self.cfg_path = os.path.abspath(cfg_path)
         self.base = os.path.dirname(self.cfg_path)
+        self.read_only = bool(read_only)
         self.cfg = json.load(open(self.cfg_path, 'r', encoding='utf-8'))
         self._lock = threading.Lock()
         self._resolve_proc = None
@@ -124,6 +125,7 @@ class PinToolSession:
             'objects': list(self.objs.keys()),
             'pins': self.pins,
             'has_solve': self.has_solve,
+            'read_only': self.read_only,
             'resolve': self.resolve_status(),
         }
 
@@ -199,6 +201,7 @@ class PinToolSession:
             'uv': [float(uv[0]), float(uv[1])],
             'X': [float(X[0]), float(X[1]), float(X[2])],
             'sigma': float(sigma),
+            'source': 'pin_tool',
         }
         with self._lock:
             self.pins[obj_name].append(pin)
@@ -320,6 +323,8 @@ def make_handler(session):
                 if path == '/api/raycast':
                     res = session.raycast_uv(body['object'], body['frame'], body['uv'])
                     self._send_json(res)
+                elif session.read_only and path in ('/api/pins', '/api/save', '/api/resolve'):
+                    self._send_json({'error': 'read-only overlay mode'}, 403)
                 elif path == '/api/pins':
                     pin = session.add_pin(body['object'], body['frame'], body['uv'], body['X'], body.get('sigma', 1.0))
                     self._send_json({'pin': pin, 'pins': session.pins})
@@ -336,6 +341,9 @@ def make_handler(session):
             u = urlparse(self.path)
             parts = [p for p in u.path.split('/') if p]
             try:
+                if session.read_only:
+                    self._send_json({'error': 'read-only overlay mode'}, 403)
+                    return
                 # DELETE /api/pins/<object>/<idx>
                 if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'pins':
                     removed = session.delete_pin(parts[2], int(parts[3]))
@@ -348,22 +356,25 @@ def make_handler(session):
     return Handler
 
 
-def create_server(cfg_path, host='127.0.0.1', port=8765):
-    session = PinToolSession(cfg_path)
-    srv = ThreadingHTTPServer((host, int(port)), make_handler(session))
+def create_server(cfg_path, host='127.0.0.1', port=8765, read_only=False):
+    if host not in ('127.0.0.1', 'localhost'):
+        raise ValueError(f'Pin Tool must bind to loopback only (127.0.0.1), refused host={host!r}')
+    session = PinToolSession(cfg_path, read_only=read_only)
+    srv = ThreadingHTTPServer(('127.0.0.1', int(port)), make_handler(session))
     return srv, session
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='MotionK local web Pin Tool (P8)')
     ap.add_argument('config', help='Shot config JSON (e.g. configs/beat3.json or cache/synth_procedural/run.json)')
-    ap.add_argument('--host', default='127.0.0.1')
-    ap.add_argument('--port', type=int, default=8765)
+    ap.add_argument('--port', type=int, default=8765, help='Localhost port (default: 8765)')
+    ap.add_argument('--read-only', action='store_true', help='Overlay-only scrubbing mode (disables pin edits, save, and re-solve)')
     args = ap.parse_args(argv)
 
-    srv, _ = create_server(args.config, host=args.host, port=args.port)
+    srv, _ = create_server(args.config, host='127.0.0.1', port=args.port, read_only=args.read_only)
     actual_port = srv.server_address[1]
-    print(f'MotionK Pin Tool listening on http://{args.host}:{actual_port}  (Ctrl+C to stop)', flush=True)
+    mode = ' [read-only overlay]' if args.read_only else ''
+    print(f'MotionK Pin Tool{mode} listening on http://127.0.0.1:{actual_port}  (Ctrl+C to stop)', flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
