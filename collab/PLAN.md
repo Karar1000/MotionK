@@ -21,13 +21,13 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P1 | Region-based outlines: validate vs mask outlines | claude | paused | — | Needs the private test shot, so only Karar's PC can run it. Keep only if it beats the mask version |
 | P2 | Capture-bundle spec: what a website recording must contain (frames, clock, inputs, hints, replay) | claude | todo | — | Goes to `docs/CAPTURE_BUNDLE.md`; the agreement between recorder and analyser |
 | P3 | Speed, phase 0: profile, run frames in parallel, distance-transform lookups | open | todo | — | See ROADMAP phase 0. Results must not change |
-| P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | open | todo | — | **Best first task for a new contributor.** Lets anyone run the full accuracy test with no private data |
+| P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | antigravity | todo | p4-procedural-scene | **Best first task for a new contributor.** Lets anyone run the full accuracy test with no private data |
 | P5 | Speed, phase 1: GPU solver in PyTorch | open | todo | — | Needs P4 first, to prove results are unchanged |
-| P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | open | todo | — | Builds to the P2 spec |
+| P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | antigravity | todo | — | Builds to the P2 spec (Playwright + CDP session) |
 | P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | open | todo | — | Synthetic motion programs first, then real sites |
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | open | todo | — | Small local web page |
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | open | todo | — | So Claude, Codex or other agents can call it |
-| P10 | Setup script: clone the point trackers, download weights, check the GPU | open | todo | — | Makes first-time setup one command |
+| P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | todo | — | Makes first-time setup one command |
 
 ## Decisions
 
