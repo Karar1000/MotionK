@@ -1,0 +1,233 @@
+{
+ "motionk": "1.0",
+ "asset": {
+  "generator": "hand-written example",
+  "source": {
+   "kind": "authored"
+  },
+  "notes": "A hero title fades up on load, then three cards reveal with a stagger when the grid enters the viewport."
+ },
+ "spaces": {
+  "page": {
+   "kind": "page",
+   "width": 1440,
+   "height": 900,
+   "device_pixel_ratio": 2
+  }
+ },
+ "entities": {
+  "title": {
+   "kind": "text",
+   "space": "page",
+   "ref": {
+    "selector": "h1.hero"
+   },
+   "pivot": [
+    "50%",
+    "50%"
+   ]
+  },
+  "grid": {
+   "kind": "group",
+   "space": "page",
+   "ref": {
+    "selector": "#work"
+   }
+  },
+  "card1": {
+   "kind": "layer2d",
+   "parent": "grid",
+   "ref": {
+    "selector": "#work .card:nth-child(1)"
+   },
+   "bounds": {
+    "x": 120,
+    "y": 880,
+    "w": 320,
+    "h": 420
+   }
+  },
+  "card2": {
+   "kind": "layer2d",
+   "parent": "grid",
+   "ref": {
+    "selector": "#work .card:nth-child(2)"
+   },
+   "bounds": {
+    "x": 560,
+    "y": 880,
+    "w": 320,
+    "h": 420
+   }
+  },
+  "card3": {
+   "kind": "layer2d",
+   "parent": "grid",
+   "ref": {
+    "selector": "#work .card:nth-child(3)"
+   },
+   "bounds": {
+    "x": 1000,
+    "y": 880,
+    "w": 320,
+    "h": 420
+   }
+  }
+ },
+ "channels": [
+  {
+   "id": "title.ty",
+   "target": "title",
+   "property": "translation.y",
+   "type": "scalar",
+   "unit": "px",
+   "curve": {
+    "keys": [
+     {
+      "t": 0.1,
+      "v": 40,
+      "interp": "easing",
+      "easing": "{easing.out-expo}"
+     },
+     {
+      "t": 0.9,
+      "v": 0
+     }
+    ]
+   },
+   "provenance": {
+    "origin": "authored"
+   },
+   "from_animation": "hero.title"
+  }
+ ],
+ "animations": {
+  "hero.title": {
+   "type": "tween",
+   "target": "title",
+   "delay": 0.1,
+   "duration": 0.8,
+   "easing": "{easing.out-expo}",
+   "props": {
+    "translation.y": {
+     "from": 40,
+     "to": 0
+    },
+    "opacity": {
+     "from": 0,
+     "to": 1
+    }
+   },
+   "trigger": "load"
+  },
+  "reveal.card": {
+   "type": "tween",
+   "target": "card1",
+   "duration": 0.6,
+   "easing": {
+    "type": "spring",
+    "duration": 0.6,
+    "bounce": 0.15
+   },
+   "props": {
+    "translation.y": {
+     "from": 60,
+     "to": 0
+    },
+    "opacity": {
+     "from": 0,
+     "to": 1
+    }
+   }
+  },
+  "reveal.cards": {
+   "type": "stagger",
+   "targets": [
+    "card1",
+    "card2",
+    "card3"
+   ],
+   "each": 0.08,
+   "from": "start",
+   "base": "reveal.card",
+   "trigger": "enter.grid"
+  },
+  "intro": {
+   "type": "timeline",
+   "children": [
+    {
+     "ref": "hero.title",
+     "at": 0
+    },
+    {
+     "ref": "reveal.cards",
+     "at": 0.3
+    }
+   ]
+  }
+ },
+ "triggers": {
+  "load": {
+   "on": "load"
+  },
+  "enter.grid": {
+   "on": "enter-viewport",
+   "entity": "grid",
+   "threshold": "top 80%",
+   "once": true
+  }
+ },
+ "patterns": [
+  {
+   "name": "fade-up-reveal",
+   "members": [
+    "hero.title",
+    "reveal.cards"
+   ],
+   "confidence": 1.0,
+   "params": {
+    "distance": {
+     "v": 40,
+     "unit": "px"
+    },
+    "duration": 0.8
+   }
+  }
+ ],
+ "tokens": {
+  "duration": {
+   "slow": {
+    "$type": "duration",
+    "$value": {
+     "value": 800,
+     "unit": "ms"
+    }
+   }
+  },
+  "easing": {
+   "out-expo": {
+    "$type": "cubicBezier",
+    "$value": [
+     0.16,
+     1,
+     0.3,
+     1
+    ]
+   }
+  },
+  "stagger": {
+   "cards": {
+    "$type": "duration",
+    "$value": {
+     "value": 80,
+     "unit": "ms"
+    },
+    "$extensions": {
+     "motionk": {
+      "role": "stagger"
+     }
+    }
+   }
+  }
+ }
+}

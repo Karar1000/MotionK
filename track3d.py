@@ -293,6 +293,12 @@ def main():
                                                  px_units=f'{W}x{H}'))
     motion_io.save(P(out['motion']), frames, cfg.get('fps', 24), objects_doc,
                    camera=dict(W=W, H=H, K=cam.K[0], R_wc=cam.R_wc[0], t_wc=cam.t_wc[0]))
+    # P13: the same motion as a MotionK spec document (next to the motion file unless out.spec names one)
+    from motiontrack import spec as _spec
+    from motiontrack.spec.rigid import from_motion_io as _from_mio
+    _sp = P(out['spec']) if out.get('spec') else os.path.splitext(P(out['motion']))[0] + '.motionk.json'
+    _spec.save(_from_mio(motion_io.load(P(out['motion']))), _sp)
+    print('spec  ->', _sp)
     log('motion', P(out['motion']))
 
     ex = cfg.get('export', {}).get('houdini')

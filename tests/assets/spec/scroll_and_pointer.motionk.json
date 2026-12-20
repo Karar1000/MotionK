@@ -1,0 +1,31 @@
+{
+ "motionk": "1.0",
+ "asset": { "generator": "hand-written example", "source": { "kind": "authored" },
+            "notes": "A hero moves up 300 px as the page scrolls 900 px (scrubbed, pinned), and a cursor dot follows the pointer on a spring." },
+ "clock": { "rate": { "num": 60, "den": 1 } },
+ "spaces": { "viewport": { "kind": "screen", "width": 1440, "height": 900 } },
+ "drivers": {
+  "scroll.page": { "kind": "scroll", "axis": "y", "unit": "px", "element": "html",
+                   "signal": { "t": [0, 0.5, 1.0, 1.5], "v": [0, 120, 600, 900] } },
+  "pointer": { "kind": "pointer", "unit": "px", "space": "viewport" }
+ },
+ "entities": {
+  "hero": { "kind": "layer2d", "space": "viewport", "ref": { "selector": ".hero" } },
+  "dot":  { "kind": "layer2d", "space": "viewport", "ref": { "selector": ".cursor-dot" } }
+ },
+ "channels": [
+  { "id": "hero.ty", "target": "hero", "property": "translation.y", "type": "scalar", "unit": "px", "driver": "scroll.page",
+    "samples": { "t": [0, 300, 600, 900], "v": [0, -100, -200, -300] },
+    "curve": { "keys": [ { "t": 0, "v": 0, "interp": "linear" }, { "t": 900, "v": -300 } ] },
+    "fit": { "max_err": 0.0, "tol": 0.5, "unit": "px" },
+    "provenance": { "origin": "measured", "method": "scroll sweep", "confidence": 1.0 },
+    "from_animation": "hero.scrub" }
+ ],
+ "animations": {
+  "hero.scrub": { "type": "map", "target": "hero", "input": "scroll.page", "range_in": [0, 900],
+                  "property": "translation.y", "range_out": [0, -300], "clamp": true, "trigger": "pin.hero" },
+  "cursor.dot": { "type": "follow", "target": "dot", "input": "pointer",
+                  "model": { "type": "spring", "stiffness": 300, "damping": 30, "mass": 1 } }
+ },
+ "triggers": { "pin.hero": { "on": "scroll-range", "driver": "scroll.page", "start": 0, "end": 900, "mode": "scrub", "pin": "hero", "lag": 0.1 } }
+}

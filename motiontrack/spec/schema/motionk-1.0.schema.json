@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Karar1000/MotionK/motiontrack/spec/schema/motionk-1.0.schema.json",
+  "title": "MotionK motion spec 1.x",
+  "description": "See docs/MOTION_SPEC.md. Unknown fields are allowed (readers ignore them); known fields are checked.",
+  "type": "object",
+  "required": ["motionk", "asset", "clock", "entities"],
+  "properties": {
+    "motionk": { "type": "string", "pattern": "^1\\.[0-9]+$" },
+    "asset": {
+      "type": "object",
+      "required": ["generator"],
+      "properties": {
+        "generator": { "type": "string" },
+        "created": { "type": "string" },
+        "source": {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["video", "browser", "screen-recording", "file", "authored", "solver"] },
+            "uri": { "type": "string" },
+            "resolution": { "$ref": "#/$defs/size2" }
+          }
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "clock": {
+      "type": "object",
+      "required": ["rate"],
+      "properties": {
+        "rate": {
+          "type": "object", "required": ["num", "den"],
+          "properties": { "num": { "type": "number", "exclusiveMinimum": 0 }, "den": { "type": "number", "exclusiveMinimum": 0 } }
+        },
+        "start": { "type": "string" },
+        "frame_offset": { "type": "number" },
+        "duration": { "type": "number", "minimum": 0 }
+      }
+    },
+    "spaces": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["kind"],
+        "properties": {
+          "kind": { "enum": ["world3d", "screen", "page", "image"] },
+          "up_axis": { "enum": ["Y", "Z"] },
+          "meters_per_unit": { "type": "number", "exclusiveMinimum": 0 },
+          "width": { "type": "number" }, "height": { "type": "number" },
+          "device_pixel_ratio": { "type": "number", "exclusiveMinimum": 0 }
+        }
+      }
+    },
+    "drivers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["kind"],
+        "properties": {
+          "kind": { "enum": ["time", "scroll", "pointer", "state", "beat", "event", "custom"] },
+          "unit": { "type": "string" },
+          "axis": { "enum": ["x", "y", "xy"] },
+          "values": { "type": "array", "items": { "type": "string" } },
+          "signal": { "$ref": "#/$defs/samples" }
+        }
+      }
+    },
+    "entities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["kind"],
+        "properties": {
+          "kind": { "enum": ["group", "object3d", "camera", "light", "layer2d", "text", "glyph", "joint", "deformer", "field", "material"] },
+          "name": { "type": "string" },
+          "space": { "type": "string" },
+          "parent": { "type": "string" },
+          "pivot": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": ["number", "string"] } },
+          "bounds": { "type": "object" },
+          "lens": { "$ref": "#/$defs/lens" },
+          "ref": { "type": "object" },
+          "provenance": { "$ref": "#/$defs/provenance" }
+        }
+      }
+    },
+    "channels": { "type": "array", "items": { "$ref": "#/$defs/channel" } },
+    "animations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/animation" } },
+    "triggers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["on"],
+        "properties": {
+          "on": { "enum": ["load", "time", "enter-viewport", "leave-viewport", "scroll-range", "hover", "press", "click", "focus", "beat", "event"] },
+          "mode": { "enum": ["play", "scrub", "toggle", "pin"] },
+          "entity": { "type": "string" },
+          "driver": { "type": "string" },
+          "once": { "type": "boolean" },
+          "lag": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "patterns": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["name", "members"],
+        "properties": {
+          "name": { "type": "string" },
+          "members": { "type": "array", "items": { "type": "string" } },
+          "params": { "type": "object" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "tokens": { "type": "object" },
+    "quality": { "type": "object" },
+    "buffers": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["uri", "byteLength"],
+        "properties": { "uri": { "type": "string" }, "byteLength": { "type": "integer", "minimum": 0 } }
+      }
+    },
+    "extensions": { "type": "object" },
+    "extensionsUsed": { "type": "array", "items": { "type": "string" } },
+    "extensionsRequired": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "size2": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+    "numarray": {
+      "oneOf": [
+        { "type": "array", "items": { "type": ["number", "null", "string", "boolean"] } },
+        {
+          "type": "object", "required": ["buffer", "offset", "count", "dtype"],
+          "properties": {
+            "buffer": { "type": "integer", "minimum": 0 },
+            "offset": { "type": "integer", "minimum": 0 },
+            "count": { "type": "integer", "minimum": 0 },
+            "dtype": { "enum": ["f4", "f8", "i4", "u1"] }
+          }
+        }
+      ]
+    },
+    "samples": {
+      "type": "object", "required": ["t", "v"],
+      "properties": {
+        "t": { "$ref": "#/$defs/numarray" },
+        "v": { "$ref": "#/$defs/numarray" },
+        "sigma": { "$ref": "#/$defs/numarray" },
+        "flags": { "$ref": "#/$defs/numarray" }
+      }
+    },
+    "provenance": {
+      "type": "object", "required": ["origin"],
+      "properties": {
+        "origin": { "enum": ["measured", "fitted", "declared", "inferred", "approximate", "authored"] },
+        "method": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "source": { "type": "string" }
+      }
+    },
+    "fit": {
+      "type": "object", "required": ["max_err"],
+      "properties": {
+        "max_err": { "type": "number", "minimum": 0 },
+        "rms_err": { "type": "number", "minimum": 0 },
+        "tol": { "type": "number", "minimum": 0 },
+        "unit": { "type": "string" }
+      }
+    },
+    "easing": {
+      "oneOf": [
+        { "type": "string", "pattern": "^\\{[^}]+\\}$" },
+        {
+          "type": "object", "required": ["type"],
+          "properties": {
+            "type": { "enum": ["linear", "cubic-bezier", "spring", "steps", "points", "named"] },
+            "p": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } },
+            "stiffness": { "type": "number", "exclusiveMinimum": 0 },
+            "damping": { "type": "number", "minimum": 0 },
+            "mass": { "type": "number", "exclusiveMinimum": 0 },
+            "velocity": { "type": "number" },
+            "duration": { "type": "number", "exclusiveMinimum": 0 },
+            "bounce": { "type": "number", "minimum": -1, "maximum": 1 },
+            "n": { "type": "integer", "minimum": 1 },
+            "position": { "enum": ["jump-start", "jump-end", "jump-none", "jump-both", "start", "end"] },
+            "points": { "type": "array", "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } } },
+            "family": { "type": "string" },
+            "name": { "type": "string" },
+            "approx": { "type": "object" }
+          },
+          "allOf": [
+            { "if": { "properties": { "type": { "const": "cubic-bezier" } } }, "then": { "required": ["p"] } },
+            { "if": { "properties": { "type": { "const": "steps" } } }, "then": { "required": ["n"] } },
+            { "if": { "properties": { "type": { "const": "points" } } }, "then": { "required": ["points"] } },
+            { "if": { "properties": { "type": { "const": "named" } } }, "then": { "required": ["name", "approx"] } },
+            { "if": { "properties": { "type": { "const": "spring" } } },
+              "then": { "anyOf": [ { "required": ["stiffness", "damping"] }, { "required": ["duration"] } ] } }
+          ]
+        }
+      ]
+    },
+    "key": {
+      "type": "object", "required": ["t", "v"],
+      "properties": {
+        "t": { "type": "number" },
+        "v": { "type": ["number", "array", "string", "boolean"] },
+        "interp": { "enum": ["constant", "linear", "bezier", "slerp", "easing", "spring", "noise"] },
+        "in": { "type": "array", "minItems": 2 },
+        "out": { "type": "array", "minItems": 2 },
+        "easing": { "$ref": "#/$defs/easing" }
+      }
+    },
+    "curve": {
+      "type": "object",
+      "properties": {
+        "kind": { "enum": ["keys", "se3_bspline"] },
+        "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } }
+      }
+    },
+    "channel": {
+      "type": "object", "required": ["id", "target", "property", "type"],
+      "properties": {
+        "id": { "type": "string" },
+        "target": { "type": "string" },
+        "property": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_\\-]+)*$" },
+        "type": { "enum": ["scalar", "vec2", "vec3", "vec4", "quat", "color", "mat3", "mat4", "bool", "enum", "array"] },
+        "unit": { "type": "string" },
+        "colorspace": { "type": "string" },
+        "driver": { "type": "string" },
+        "samples": { "$ref": "#/$defs/samples" },
+        "curve": { "$ref": "#/$defs/curve" },
+        "fit": { "$ref": "#/$defs/fit" },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "from_animation": { "type": "string" }
+      },
+      "anyOf": [ { "required": ["samples"] }, { "required": ["curve"] } ]
+    },
+    "animation": {
+      "type": "object", "required": ["type"],
+      "properties": {
+        "type": { "enum": ["tween", "stagger", "timeline", "follow", "map", "loop", "state"] },
+        "target": { "type": "string" },
+        "targets": { "type": "array", "items": { "type": "string" } },
+        "props": { "type": "object" },
+        "delay": { "type": "number", "minimum": 0 },
+        "duration": { "type": "number", "minimum": 0 },
+        "each": { "type": "number" },
+        "from": {},
+        "base": { "type": "string" },
+        "children": { "type": "array", "items": { "type": "object", "required": ["ref"] } },
+        "input": { "type": "string" },
+        "model": { "$ref": "#/$defs/easing" },
+        "easing": { "$ref": "#/$defs/easing" },
+        "trigger": { "type": "string" },
+        "fit": { "$ref": "#/$defs/fit" },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "lens": {
+      "type": "object",
+      "properties": {
+        "projection": { "enum": ["perspective", "orthographic"] },
+        "focal_length_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "sensor_mm": { "$ref": "#/$defs/size2" },
+        "image_px": { "$ref": "#/$defs/size2" },
+        "fx": { "type": "number", "exclusiveMinimum": 0 },
+        "fy": { "type": "number", "exclusiveMinimum": 0 },
+        "cx": { "type": "number" },
+        "cy": { "type": "number" },
+        "distortion": { "type": "object" }
+      }
+    }
+  }
+}

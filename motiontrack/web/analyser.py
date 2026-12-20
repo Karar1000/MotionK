@@ -3,7 +3,7 @@
 Pipeline:
   1. Measure per-layer properties from a Capture Bundle v1 (hints.jsonl + frames/*.png).
   2. Fit curves (named GSAP/CSS easings or cubic-bezier) and detect sibling staggers.
-  3. Emit animation.css, animation.gsap.js, and override.js.
+  3. Emit animation.css, animation.gsap.js, and override.js (+ motion.motionk.json, the P13 spec).
   4. Re-render via P6 replay_bundle(..., override=override.js) and score pixel + rect error.
   5. If error exceeds tolerance, tighten fit (force exact cubic-bezier) and re-score.
 
@@ -155,6 +155,12 @@ def analyse_bundle(bundle_dir, out_dir=None, *, verify=True, max_iters=2, px_tol
             break
 
     Path(os.path.join(out_dir, 'analysis.json')).write_text(json.dumps(best_result, indent=2), encoding='utf-8')
+    # P13: the same result as a MotionK spec document (all measured samples + fitted curves + structure)
+    from .. import spec as _spec
+    from ..spec.web import from_web as _from_web
+    spec_path = os.path.join(out_dir, 'motion.motionk.json')
+    _spec.save(_from_web(measured, best_result['program']), spec_path)
+    best_result['files']['spec'] = spec_path
     return best_result
 
 

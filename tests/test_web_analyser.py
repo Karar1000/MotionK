@@ -82,6 +82,14 @@ def test_analyse_single_element_roundtrip(tmp_path):
     assert score is not None
     assert score['rect_err_max_px'] < 0.5, f'Re-render rect max err too high: {score}'
     assert score['pixel_mae_mean'] < 1.0, f'Re-render pixel MAE too high: {score}'
+    # P13: the spec written next to the code validates, and rebuilds the same GSAP
+    from motiontrack import spec
+    from motiontrack.spec.web import to_program
+    from motiontrack.web.codegen import emit_gsap
+    doc = spec.load(res['files']['spec'])
+    assert spec.validate(doc) == []
+    assert all(ok for _, _, ok in spec.check_fit(doc).values())
+    assert emit_gsap(to_program(doc)) == gsap
     el_score = score['per_element']['#card']
     assert el_score['rect_err_max_px'] < 0.5
     assert el_score['opacity_err_max'] < 0.02

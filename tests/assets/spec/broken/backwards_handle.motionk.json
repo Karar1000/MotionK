@@ -1,0 +1,202 @@
+{
+ "motionk": "1.0",
+ "asset": {
+  "generator": "hand-written example",
+  "source": {
+   "kind": "solver"
+  },
+  "notes": "A plank turns 90 degrees about Y in one second; a fixed 50 mm camera looks at it."
+ },
+ "clock": {
+  "rate": {
+   "num": 24,
+   "den": 1
+  },
+  "frame_offset": 1001
+ },
+ "spaces": {
+  "world": {
+   "kind": "world3d",
+   "up_axis": "Y",
+   "meters_per_unit": 1.0
+  }
+ },
+ "entities": {
+  "plank": {
+   "kind": "object3d",
+   "space": "world",
+   "pivot": [
+    0,
+    0,
+    0
+   ],
+   "ref": {
+    "mesh": "plank.obj"
+   }
+  },
+  "cam": {
+   "kind": "camera",
+   "space": "world",
+   "lens": {
+    "projection": "perspective",
+    "focal_length_mm": 50,
+    "sensor_mm": [
+     36,
+     24
+    ]
+   }
+  }
+ },
+ "channels": [
+  {
+   "id": "plank.rotation",
+   "target": "plank",
+   "property": "rotation",
+   "type": "quat",
+   "unit": "1",
+   "samples": {
+    "t": [
+     0,
+     0.5,
+     1.0
+    ],
+    "v": [
+     0,
+     0,
+     0,
+     1,
+     0,
+     0.3826834323650898,
+     0,
+     0.9238795325112867,
+     0,
+     0.7071067811865476,
+     0,
+     0.7071067811865476
+    ]
+   },
+   "curve": {
+    "keys": [
+     {
+      "t": 0,
+      "v": [
+       0,
+       0,
+       0,
+       1
+      ],
+      "interp": "slerp"
+     },
+     {
+      "t": 1.0,
+      "v": [
+       0,
+       0.7071067811865476,
+       0,
+       0.7071067811865476
+      ]
+     }
+    ]
+   },
+   "fit": {
+    "max_err": 1e-12
+   },
+   "provenance": {
+    "origin": "measured",
+    "method": "model-based solve",
+    "confidence": 0.95
+   }
+  },
+  {
+   "id": "plank.translation",
+   "target": "plank",
+   "property": "translation",
+   "type": "vec3",
+   "unit": "m",
+   "samples": {
+    "t": [
+     0,
+     0.5,
+     1.0
+    ],
+    "v": [
+     0,
+     0,
+     0,
+     0.05,
+     0.02,
+     0,
+     0.1,
+     0,
+     0
+    ],
+    "sigma": [
+     0.0005,
+     0.0005,
+     0.0005
+    ]
+   },
+   "curve": {
+    "keys": [
+     {
+      "t": 0,
+      "v": [
+       0,
+       0,
+       0
+      ],
+      "interp": "bezier",
+      "out": [
+       -0.1,
+       0.025,
+       0.04,
+       0
+      ]
+     },
+     {
+      "t": 1.0,
+      "v": [
+       0.1,
+       0,
+       0
+      ],
+      "in": [
+       -0.25,
+       -0.025,
+       0.04,
+       0
+      ]
+     }
+    ]
+   },
+   "fit": {
+    "max_err": 0.001,
+    "unit": "m"
+   },
+   "provenance": {
+    "origin": "measured",
+    "method": "model-based solve"
+   }
+  },
+  {
+   "id": "cam.translation",
+   "target": "cam",
+   "property": "translation",
+   "type": "vec3",
+   "unit": "m",
+   "samples": {
+    "t": [
+     0
+    ],
+    "v": [
+     0,
+     0.3,
+     2.0
+    ]
+   },
+   "provenance": {
+    "origin": "measured"
+   }
+  }
+ ]
+}
