@@ -28,7 +28,7 @@ from scipy.spatial import cKDTree
 from ..camera import rodrigues, rvec_of
 from ..segment import contour_samples, clean_outline
 from ..model.shape import Lattice
-from ..model.edges import image_gradients, crease_samples, match_edges
+from ..model.edges import sharp_edges, image_gradients, crease_samples, match_edges
 
 
 def outline_raggedness(mask):
@@ -369,8 +369,14 @@ class Scene:
         if self.gray is None:
             return
         W, H = ob.W_img, ob.H_img
-        for f in (range(ob.F) if frames is None else frames):
-            Xr, d2 = crease_samples(ob.mesh, self.Km(f), rvec_of(ob.R[f]), ob.t[f], W, H, snap=self.edge_snap)
+        frs = list(range(ob.F) if frames is None else frames)
+        # model-side crease samples per frame are independent (ray casts + rasters): compute them in parallel
+        # threads; everything that draws random numbers stays in the original sequential order below
+        samp = lambda f: crease_samples(ob.mesh, self.Km(f), rvec_of(ob.R[f]), ob.t[f], W, H, snap=self.edge_snap)
+        sharp_edges(ob.mesh, 25.0)                       # build the shared crease cache once, before the threads
+        pool = _frame_pool()
+        pre = list(pool.map(samp, frs)) if pool and len(frs) > 1 else [samp(f) for f in frs]
+        for f, (Xr, d2) in zip(frs, pre):
             if len(Xr) < 5:
                 ob.edge[f] = None
                 continue
