@@ -98,6 +98,20 @@ def test_procedural_synth_generation():
         assert mask[:, 0].sum() == 0 and mask[:, -1].sum() == 0
 
 
+def _ensure_run_json(cfg, out_dir):
+    """Ensure synthetic frames exist and sync solve/trackers/key edits from CFG_PATH into run.json."""
+    run_json = os.path.join(out_dir, 'run.json')
+    if not os.path.isfile(run_json):
+        synth.make(CFG_PATH)
+        return run_json
+    run = json.load(open(run_json))
+    for k in ('solve', 'trackers', 'key'):
+        if k in cfg:
+            run[k] = cfg[k]
+    json.dump(run, open(run_json, 'w'), indent=1)
+    return run_json
+
+
 def test_procedural_accuracy():
     """Run the full MotionK 3D tracker on the 30-frame procedural shot and assert accuracy thresholds."""
     ready, reason = _cuda_and_trackers_ready()
@@ -108,10 +122,7 @@ def test_procedural_accuracy():
 
     cfg = json.load(open(CFG_PATH))
     out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
-    run_json = os.path.join(out_dir, 'run.json')
-
-    if not os.path.isfile(run_json):
-        synth.make(CFG_PATH)
+    run_json = _ensure_run_json(cfg, out_dir)
 
     res = subprocess.run(
         [sys.executable, os.path.join(ROOT, 'track3d.py'), run_json],
@@ -141,9 +152,7 @@ def test_procedural_accuracy_gt_tracks(tmp_path):
 
     cfg = json.load(open(CFG_PATH))
     out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
-    run_json = os.path.join(out_dir, 'run.json')
-    if not os.path.isfile(run_json):
-        synth.make(CFG_PATH)
+    run_json = _ensure_run_json(cfg, out_dir)
 
     run = json.load(open(run_json))
     work_cache = str(tmp_path / 'cache')
