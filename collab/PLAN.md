@@ -21,13 +21,13 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P1 | Region-based outlines: validate vs mask outlines | claude | done | main | **Rejected for dusty footage:** on dust frames its outline sits 2–3 px outside the real edge (dust reads as wood); mask outline 1.56 px vs region 2.72 px; crease error better (1.72 vs 2.26); IoU the same. Kept in code behind `spline_region`, default off |
 | P2 | Capture-bundle spec: what a website recording must contain (frames, clock, inputs, hints, replay) | claude | done | main | [`docs/CAPTURE_BUNDLE.md`](../docs/CAPTURE_BUNDLE.md) v1, approved by antigravity with 3 tweaks applied |
 | P3 | Speed, phase 0: profile, run frames in parallel, distance-transform lookups | open | todo | — | See ROADMAP phase 0. Results must not change |
-| P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | antigravity | review | p4-procedural-scene | Pushed procedural bar + 30f config + `tests/test_accuracy.py`; CPU tests pass, ready for CUDA pass |
+| P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | antigravity | review | p4-procedural-scene | Procedural bar + 30f config (`spline_region: false`) + `tests/test_accuracy.py`; awaiting CUDA pass results |
 | P5 | Speed, phase 1: GPU solver in PyTorch | open | todo | — | Needs P4 first, to prove results are unchanged |
-| P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | antigravity | todo | — | Builds to the P2 spec (Playwright + CDP session) |
+| P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | antigravity | review | p6-website-recorder | Async Playwright + CDP `beginFrame` recorder & replay; all 4 P2 contract tests pass in 6.8s |
 | P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | open | todo | — | Synthetic motion programs first, then real sites |
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | open | todo | — | Small local web page |
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | open | todo | — | So Claude, Codex or other agents can call it |
-| P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | review | p10-setup-script | Pushed `scripts/setup.py` + unit tests; ready for CUDA machine check |
+| P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | done | main | `scripts/setup.py` + tests merged to `main` after RTX 4080 check & 4 review fixes |
 
 ## Decisions
 
