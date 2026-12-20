@@ -10,6 +10,8 @@ It solves each object's exact rotation, position and depth in every frame. It th
 
 It works like a matchmove / object tracker (KeenTools GeoTracker, SynthEyes object tracking), but it is built from current research and fitted to a whole shot at once.
 
+> **Where to work.** Development happens in the private repo `CaowlStudios/CaowlMotion`. Its `main` branch is copied automatically to the public [Karar1000/MotionK](https://github.com/Karar1000/MotionK) after every push, so never commit footage, client material or keys. Don't edit MotionK directly: each mirror overwrites it.
+
 ## Status (20 Dec 2026)
 
 | Milestone | State |

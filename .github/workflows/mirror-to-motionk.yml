@@ -1,0 +1,48 @@
+# Copies main (and tags) from CaowlStudios/CaowlMotion to the public Karar1000/MotionK
+# after every push. Work only in CaowlMotion: MotionK is overwritten to match it.
+# Needs the repo secret MIRROR_DEPLOY_KEY (an SSH key that is a write deploy key on MotionK).
+name: Mirror to Karar1000/MotionK
+
+on:
+  push:
+    branches: [main]
+    tags: ['*']
+  workflow_dispatch:
+
+concurrency:
+  group: mirror-to-motionk
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the mirror key is set
+        id: key
+        env:
+          KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::MIRROR_DEPLOY_KEY is not set yet, so nothing was mirrored."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          fetch-depth: 0
+
+      - name: Push main and tags to MotionK
+        if: steps.key.outputs.ok == 'true'
+        env:
+          KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/mirror_key
+          chmod 600 ~/.ssh/mirror_key
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/mirror_key -o IdentitiesOnly=yes"
+          git push --force git@github.com:Karar1000/MotionK.git refs/remotes/origin/main:refs/heads/main
+          git push --force git@github.com:Karar1000/MotionK.git --tags
