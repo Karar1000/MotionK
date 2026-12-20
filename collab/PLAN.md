@@ -29,6 +29,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | antigravity | done | main | Merged to `main` with async jobs (`job_status`/`job_cancel`), `overwrite`/`MOTIONK_WORKSPACE` guards, URL allowlist; 15/15 `tests/` pass on `main` |
 | P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | done | main | `scripts/setup.py` + tests merged to `main` after RTX 4080 check & 4 review fixes |
 | P11 | Crease-edge accuracy: snap crease samples to the mesh's true sharp edges + nearest-peak matching (fixes the P4 bias) | claude | done | main | Merged to `main` (beat 3 neutral, on by default, cKDTree snapping). Remaining ±0.1 px end-crease follow-up tracked via P4 `xfail(strict=True)` |
+| P12 | Anchor pinning: tangential prior keeps track anchors where they were lifted (fixes tilt+depth drift on flat faces, narrow lens) | claude | in progress | p12-anchor-pin | Bar, GT tracks: 0.39°/1.61 mm → 0.14°/0.24 mm (pass). Real trackers: 0.51° → 0.30–0.36°. Beat 3 check running |
 
 ## Decisions
 
