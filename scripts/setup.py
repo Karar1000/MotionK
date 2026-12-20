@@ -23,11 +23,16 @@ REPOS = {
         'url': 'https://github.com/facebookresearch/cowtracker.git',
         'dest': os.path.join(THIRD_PARTY, 'cowtracker-main'),
         'submodules': True,
+        'required_subdirs': [
+            os.path.join('cowtracker', 'thirdparty', 'vggt'),
+            os.path.join('cowtracker', 'thirdparty', 'DepthAnythingV2'),
+        ],
     },
     'alltracker': {
         'url': 'https://github.com/aharley/alltracker.git',
         'dest': os.path.join(THIRD_PARTY, 'alltracker-master'),
         'submodules': False,
+        'required_subdirs': [],
     },
 }
 
@@ -42,7 +47,6 @@ WEIGHTS = {
         'dest': os.path.join(WEIGHTS_DIR, 'cowtracker_model.pth'),
         'urls': [
             'https://huggingface.co/facebook/cowtracker/resolve/main/cowtracker_model.pth',
-            'https://huggingface.co/facebook/cowtracker/resolve/main/cow_tracker_model.pth',
         ],
     },
 }
@@ -101,6 +105,10 @@ def install_requirements():
     _run([sys.executable, '-m', 'pip', 'install', '-r', req], cwd=ROOT)
 
 
+def _dir_nonempty(path):
+    return os.path.isdir(path) and any(os.scandir(path))
+
+
 def setup_repos(check_only=False):
     print('\n[2/4] Checking third_party tracker repositories...')
     git = shutil.which('git')
@@ -113,18 +121,26 @@ def setup_repos(check_only=False):
         dest = info['dest']
         if os.path.isdir(dest):
             print(f'  [OK] {name}: {os.path.relpath(dest, ROOT)}')
-            if not check_only and info['submodules']:
+            if not check_only and info['submodules'] and os.path.exists(os.path.join(dest, '.git')):
                 _run([git, 'submodule', 'update', '--init', '--recursive'], cwd=dest)
-            continue
-        if check_only:
+        elif check_only:
             print(f'  [MISSING] {name}: expected at {os.path.relpath(dest, ROOT)}')
             ok = False
             continue
-        cmd = [git, 'clone']
-        if info['submodules']:
-            cmd.append('--recurse-submodules')
-        cmd.extend([info['url'], dest])
-        _run(cmd, cwd=ROOT)
+        else:
+            cmd = [git, 'clone']
+            if info['submodules']:
+                cmd.append('--recurse-submodules')
+            cmd.extend([info['url'], dest])
+            _run(cmd, cwd=ROOT)
+
+        for rel in info.get('required_subdirs', ()):
+            sub_path = os.path.join(dest, rel)
+            if _dir_nonempty(sub_path):
+                print(f'  [OK] {name} submodule: {os.path.relpath(sub_path, ROOT)}')
+            else:
+                print(f'  [MISSING] {name} submodule empty or missing: {os.path.relpath(sub_path, ROOT)}')
+                ok = False
     return ok
 
 
@@ -188,17 +204,46 @@ def setup_weights(check_only=False, cowtracker_url=None, alltracker_url=None):
     return ok
 
 
-def check_providers_import():
+def check_providers_import(deep=False):
     print('\n[4/4] Checking MotionK provider imports...')
     if ROOT not in sys.path:
         sys.path.insert(0, ROOT)
     ok = True
-    for mod in ('motiontrack.camera', 'motiontrack.mesh', 'motiontrack.segment', 'motiontrack.validate.synth'):
+    for mod in (
+        'motiontrack.camera',
+        'motiontrack.mesh',
+        'motiontrack.segment',
+        'motiontrack.validate.synth',
+        'motiontrack.providers.cowtracker',
+        'motiontrack.providers.alltracker',
+    ):
         try:
             __import__(mod)
             print(f'  [OK] import {mod}')
         except Exception as exc:
             print(f'  [ERROR] import {mod}: {exc}')
+            ok = False
+
+    if deep and ok:
+        try:
+            import torch
+            if not torch.cuda.is_available():
+                print('  [WARN] --deep skipped: CUDA GPU is not available')
+                return ok
+            from motiontrack.providers import cowtracker, alltracker
+            print('  [--deep] Building CoWTracker model on CUDA...', flush=True)
+            cowtracker._model()
+            cowtracker._MODEL = None
+            torch.cuda.empty_cache()
+            print('  [OK] CoWTracker model loaded on CUDA')
+
+            print('  [--deep] Building AllTracker model on CUDA...', flush=True)
+            alltracker._alltracker()
+            alltracker._model = None
+            torch.cuda.empty_cache()
+            print('  [OK] AllTracker model loaded on CUDA')
+        except Exception as exc:
+            print(f'  [ERROR] --deep model load failed: {exc}')
             ok = False
     return ok
 
@@ -206,6 +251,7 @@ def check_providers_import():
 def main(argv=None):
     ap = argparse.ArgumentParser(description='MotionK first-time setup and GPU/dependency check')
     ap.add_argument('--check-only', action='store_true', help='Only verify installation; do not clone or download')
+    ap.add_argument('--deep', action='store_true', help='Also load CoWTracker and AllTracker models onto CUDA')
     ap.add_argument('--install-deps', action='store_true', help='Run pip install -r requirements.txt first')
     ap.add_argument('--skip-repos', action='store_true', help='Skip cloning third_party tracker repos')
     ap.add_argument('--skip-weights', action='store_true', help='Skip downloading model weights')
@@ -223,7 +269,7 @@ def main(argv=None):
         cowtracker_url=args.cowtracker_url,
         alltracker_url=args.alltracker_url,
     )
-    imports_ok = check_providers_import()
+    imports_ok = check_providers_import(deep=args.deep)
 
     all_ok = deps_ok and repos_ok and weights_ok and imports_ok
     print('\nSummary:', 'READY' if all_ok else 'INCOMPLETE (see warnings/errors above)')
