@@ -112,6 +112,36 @@ def _ensure_run_json(cfg, out_dir):
     return run_json
 
 
+def test_gt_minimum_unbiased():
+    """Verify outline and crease signed offsets at the GT pose are each within ±0.1 px (via dev/cost_at_gt.py)."""
+    cost_script = os.path.join(ROOT, 'dev', 'cost_at_gt.py')
+    if not os.path.isfile(cost_script):
+        pytest.skip('dev/cost_at_gt.py not present on this branch (lands with P11)')
+
+    cfg = json.load(open(CFG_PATH))
+    out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
+    run_json = _ensure_run_json(cfg, out_dir)
+    run = json.load(open(run_json))
+
+    masks_path = os.path.join(run['cache'], 'masks.npy')
+    if not os.path.isfile(masks_path):
+        r0 = subprocess.run(
+            [sys.executable, os.path.join(ROOT, 'track3d.py'), run_json, '--stage', 'masks'],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert r0.returncode == 0, f'masks stage failed: {r0.stderr or r0.stdout}'
+
+    res = subprocess.run(
+        [sys.executable, cost_script, run_json, '--tol', '0.1'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f'GT-minimum cue bias exceeded ±0.1 px:\n{res.stdout}\n{res.stderr}'
+
+
 def test_procedural_accuracy():
     """Run the full MotionK 3D tracker on the 30-frame procedural shot and assert accuracy thresholds."""
     ready, reason = _cuda_and_trackers_ready()
