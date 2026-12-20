@@ -1,14 +1,26 @@
 # MotionK
 
-**Video in, exact motion out.** MotionK is a model-based motion-capture tool. You give it:
+**Motion in, structured motion data out.** MotionK is general-purpose motion understanding infrastructure. It turns the motion in footage, screen recordings, live websites or animation files into structured, measurable, reusable data that AI agents (and people) can use to:
 
-- a video;
-- a 3D mesh of the object(s) in it;
-- the camera.
+- **replicate** a reference exactly;
+- make something **inspired by** it;
+- create **original** motion.
 
-It solves each object's exact rotation, position and depth in every frame. It then exports that motion as keyframes: Houdini today, with code exporters such as CSS and GSAP planned.
+Every target program is a client:
 
-It works like a matchmove / object tracker (KeenTools GeoTracker, SynthEyes object tracking), but it is built from current research and fitted to a whole shot at once.
+- Houdini and Blender;
+- USD and glTF;
+- Three.js;
+- GSAP / CSS / Framer Motion code;
+- Lottie;
+- site builders.
+
+Use cases and what the core must provide: **[docs/VISION.md](docs/VISION.md)**.
+
+**Working today:**
+
+- **3D:** a model-based motion-capture solver. Give it a video, a 3D mesh of the object(s) and the camera. It solves each object's exact rotation, position and depth in every frame, then exports keyframes (Houdini). It works like a matchmove / object tracker (KeenTools GeoTracker, SynthEyes object tracking), built from current research and fitted to a whole shot at once.
+- **Web:** a frozen-clock website recorder and analyser. It measures every element's motion, fits easing curves and staggers, emits GSAP / CSS, then re-renders the result to check it.
 
 > **Where to work.** Development happens in the private repo `CaowlStudios/CaowlMotion`. Its `main` branch is copied automatically to the public [Karar1000/MotionK](https://github.com/Karar1000/MotionK) after every push, so never commit footage, client material or keys. Don't edit MotionK directly: each mirror overwrites it.
 
@@ -21,9 +33,11 @@ It works like a matchmove / object tracker (KeenTools GeoTracker, SynthEyes obje
 | Core 3D object tracker | **Done**: validated on synthetic ground truth and a real shot |
 | Smooth motion (continuous-time curve solve) | **Done** |
 | Dust- and occlusion-robust outlines | **Done**: mask clean-up + per-frame trust |
-| Region-based outline evidence (SRT3D/ICG style) | **Built, not yet validated** |
-| Pin tool (click a point in the frame to a point on the mesh, scrub, re-solve) | Planned |
-| Website motion capture (video of a site → animation code) | Planned, design below |
+| Region-based outline evidence (SRT3D/ICG style) | Built and tested; **off by default** (loses to cleaned mask outlines on dusty footage) |
+| Pin tool (click a point in the frame to a point on the mesh, scrub, re-solve) | **Done** |
+| Website motion capture (frozen-clock recorder, analyser, GSAP/CSS output, re-render check) | **Done**: first version |
+| MotionK as an MCP tool for AI agents | **Done**: first version |
+| Universal motion spec, importers/exporters (USD, glTF, Lottie, Blender, Three.js), style analysis and library | Planned: [collab/PLAN.md](collab/PLAN.md) P13–P22 |
 | Our own learned models | Planned |
 
 ### Results

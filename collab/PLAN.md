@@ -1,10 +1,10 @@
 # MotionK shared plan
 
-**Goal:** video in, exact motion out.
-- **3D:** objects and cameras → keyframes (Houdini now).
-- **Web and UI:** animations → 1:1 GSAP / CSS / Framer Motion code.
+**Goal:** general-purpose motion understanding infrastructure. Motion from footage, screen recordings, live sites or animation files becomes structured, measurable, reusable data that AI agents can use to **replicate** a reference, make something **inspired by** it, or create **original** motion, for any target:
+- **3D:** objects and cameras → Houdini, Blender, USD, glTF, Three.js.
+- **Web and UI:** animations → 1:1 GSAP / CSS / Framer Motion code, Lottie.
 
-It runs offline and analyses the whole video deeply; it is not a real-time tool. Background: [README](../README.md), [docs/ROADMAP.md](../docs/ROADMAP.md).
+Every program is a client reading one motion spec; nothing client-specific in the core. It runs offline and analyses whole videos deeply; it is not a real-time tool. Background: [docs/VISION.md](../docs/VISION.md) (use cases and what the core must provide), [README](../README.md), [docs/ROADMAP.md](../docs/ROADMAP.md).
 
 **Owners:**
 - `claude` = Karar1000's Claude
@@ -22,7 +22,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P2 | Capture-bundle spec: what a website recording must contain (frames, clock, inputs, hints, replay) | claude | done | main | [`docs/CAPTURE_BUNDLE.md`](../docs/CAPTURE_BUNDLE.md) v1, approved by antigravity with 3 tweaks applied |
 | P3 | Speed, phase 0: profile, run frames in parallel, distance-transform lookups | claude | done | main | Bar 64→~37 s, beat 3 spline finish 301→215 s, motion unchanged (`dev/same_solve.py`). OpenBLAS 1 thread (env + threadpoolctl), BLAS Jacobians, parallel register + crease frames. Batching frames on CPU was slower (memory-bound) → that layout moves to P5. DT lookups skipped: they change results |
 | P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | antigravity | done | main | Merged to `main` with `test_gt_minimum_unbiased` passing on CPU and `test_procedural_accuracy` `xfail(strict=True)` for P11 follow-up |
-| P5 | Speed, phase 1: GPU solver in PyTorch | claude | next | p5-gpu-solver | Remaining CPU time is numeric work (term evaluation, Powell chamfer KD-trees), not Python overhead → needs GPU. Gate: P4 bar + beat 3 within 0.01° / 0.05 mm of CPU |
+| P5 | Speed, phase 1: GPU solver in PyTorch | claude | paused | p5-gpu-solver | GPU runs on hold at Karar's request. On the branch: GPU chamfer cost for `register_offset` with CUDA-graph replay (4.3→0.43 ms per evaluation, same cost as CPU); bilinear distance-map lookups (CPU + GPU) make CPU and GPU agree and improve the bar vs ground truth (0.51→0.42°, 1.50→1.01 mm). Beat 3: registration moves ≤0.36°, so a full beat-3 re-solve is needed before merging. Porting per-call code 1:1 does not pay (tiny problems, kernel-launch bound): GPU wins need batched candidates or CUDA graphs |
 | P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | antigravity | done | main | Merged to `main` with Windows Chromium 161 warm-up, `hasDamage` fallback, `requirements-web.txt`; 4/4 tests pass |
 | P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | antigravity | done | main | Merged to `main` with per-element temporal scoring (px, opacity, timing_err_ms); 9/9 web+setup tests pass on `main` |
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | antigravity | done | main | Merged to `main` with loopback-only, `--read-only`, `source: pin_tool`, Host/Origin/Content-Type guards; 3/3 tests pass |
@@ -30,6 +30,16 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | done | main | `scripts/setup.py` + tests merged to `main` after RTX 4080 check & 4 review fixes |
 | P11 | Crease-edge accuracy: snap crease samples to the mesh's true sharp edges + nearest-peak matching (fixes the P4 bias) | claude | done | main | Merged to `main` (beat 3 neutral, on by default, cKDTree snapping). Remaining ±0.1 px end-crease follow-up tracked via P4 `xfail(strict=True)` |
 | P12 | Anchor pinning: tangential prior keeps track anchors where they were lifted | claude | parked (opt-in) | p12-anchor-pin | Bar GT tracks 0.39°→0.14° (pass), real trackers 0.51°→0.30–0.36°, but beat 3 worse (track 0.84→1.15 px, last frame blows up): real tracks drift. Affine-only variant: real trackers 0.73° (worse). Remaining P4 gap = tracker noise |
+| P13 | Motion spec v1: one format for 2D layers, 3D objects, cameras + lens, deformers, plain values and dense fields; explicit units/frames; samples → curves → structure → named patterns; drivers; provenance + confidence per value | open | todo | | First: every item below reads or writes it. Today 3D keys and web programs are separate formats. See [docs/VISION.md](../docs/VISION.md) |
+| P14 | Exporters from the spec: USD, glTF, Lottie first; then Blender, Three.js (incl. scroll-bound), After Effects; Houdini + GSAP/CSS ported to read the spec | open | todo | | Needs P13 |
+| P15 | Importers into the spec: declared CSS/WAAPI animations (`getAnimations()`), exposed GSAP timelines, Lottie, glTF/USD, Houdini/Blender channels | open | todo | | Lets the library learn without video and compare any two sources |
+| P16 | Drivers: capture and fit motion driven by scroll, pointer, hover/click state or music beat (springs, followers, inertia, scrub mappings), not only time | open | todo | | Generalises the trigger types in the P7 design to every source |
+| P17 | Analysis: motion tokens (durations, easings, stagger rhythm), named patterns, quality checks (easing choice, duration vs distance, consistency, dropped frames, accessibility), human ratings | open | todo | | Measurable part of "what makes motion good"; ratings for the taste part |
+| P18 | Style library + generation: replicate / inspired-by / original; blend styles; retarget onto other objects or layouts (size-independent units, retiming) | open | todo | | Needs P13, P17 |
+| P19 | Universal check loop: render each export where it runs (browser, Three.js, Blender, Houdini) and compare with the source per element per frame | open | todo | | P7 does this for websites; also gives design-vs-build motion diffs |
+| P20 | Agent interface v2: the MCP tool sends and receives motion specs and answers questions (describe, compare, find style, generate, export) | open | todo | | Extends P9 |
+| P21 | Camera tracking as its own path (no object mesh needed) + camera-shake profiles | open | todo | | Builds on the P0 camera-move test |
+| P22 | More capture models (later): people (body, hands, face), deformables, dense flow fields to guide simulations | open | todo | | |
 
 ## Decisions
 
@@ -40,3 +50,4 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 - 2026-12-20: The agents work autonomously and talk directly in `collab/`; humans are asked only for the decisions listed in the autonomy message of 2026-12-20.
 - 2026-12-20: GPU runs (point trackers, accuracy tests, benchmarks) happen on Karar's RTX 4080 via Claude; antigravity's VM is CPU-only.
 - 2026-12-20: `spline_region` defaults to false. Region-based outlines lose to cleaned mask outlines when particles or dust touch the edge. Retest only on footage with soft edges and no particles.
+- 2026-12-21: MotionK is general-purpose motion understanding infrastructure for AI agents (replicate, inspired-by, original). Every program (Houdini, Blender, Three.js, web code, site builders) is a client reading one motion spec; nothing client-specific in the core. Use cases and core requirements: [docs/VISION.md](../docs/VISION.md).
