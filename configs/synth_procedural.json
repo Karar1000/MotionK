@@ -1,0 +1,60 @@
+{
+ "synth": {
+  "out_dir": "../cache/synth_procedural",
+  "seed": 1,
+  "amp_rot_deg": [6, 6, 9],
+  "amp_pos_m": [0.01, 0.01, 0.04]
+ },
+ "frames": [0, 29],
+ "fps": 24,
+ "work_size": [1280, 720],
+ "camera": {
+  "pos": [0.0, 0.0, 2.3],
+  "tan_half": [0.18, 0.10125]
+ },
+ "mesh": {
+  "obj": "../tests/assets/procedural_bar.obj"
+ },
+ "key": {
+  "type": "backdrop",
+  "coarse": 10.0,
+  "open_px": 5,
+  "min_area": 3000
+ },
+ "objects": [
+  {
+   "name": "bar",
+   "part": 0,
+   "init": {
+    "rvec_deg": [12.0, 25.0, -8.0],
+    "pos": [0.0, 0.0, 0.0],
+    "scale": 1.0
+   },
+   "scale_from_frame": 0,
+   "anchor": 29
+  }
+ ],
+ "trackers": [
+  {
+   "type": "consensus",
+   "query_frames": [0, 7, 14, 21, 29],
+   "grid_step": 6,
+   "tol": 1.5,
+   "strict": true
+  }
+ ],
+ "solve": {
+  "edges": true,
+  "shape": false,
+  "focal": false,
+  "schedule": {
+   "joint": 7,
+   "sequential": false,
+   "reseq_at": 2,
+   "register_again": 3,
+   "spline_step": 8,
+   "spline_rounds": 3,
+   "spline_region": true
+  }
+ }
+}

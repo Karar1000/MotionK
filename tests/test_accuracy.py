@@ -1,0 +1,191 @@
+"""Accuracy and smoke tests on the self-contained procedural 3D test scene (P4).
+
+Run everything (full accuracy test skips automatically if CUDA/trackers are unavailable):
+    pytest tests/test_accuracy.py -v
+
+Run the full accuracy pipeline explicitly on a CUDA machine:
+    MOTIONK_REQUIRE_CUDA=1 pytest tests/test_accuracy.py -v -k test_procedural_accuracy
+"""
+import json
+import os
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+import pytest
+import trimesh
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from motiontrack.mesh import load_obj
+from motiontrack.segment import backdrop_key_mask
+from motiontrack.validate import synth
+
+CFG_PATH = os.path.join(ROOT, 'configs', 'synth_procedural.json')
+OBJ_PATH = os.path.join(ROOT, 'tests', 'assets', 'procedural_bar.obj')
+
+
+def _cuda_and_trackers_ready():
+    """Return (ready: bool, reason: str) for the full learned-tracker pipeline."""
+    try:
+        import torch
+    except ImportError:
+        return False, 'PyTorch is not installed'
+    if not torch.cuda.is_available():
+        return False, 'CUDA GPU is not available'
+    tp = os.path.join(ROOT, 'third_party')
+    required = [
+        os.path.join(tp, 'cowtracker-main'),
+        os.path.join(tp, 'alltracker-master'),
+        os.path.join(tp, 'weights', 'cowtracker_model.pth'),
+        os.path.join(tp, 'weights', 'alltracker.pth'),
+    ]
+    missing = [os.path.relpath(p, ROOT) for p in required if not os.path.exists(p)]
+    if missing:
+        return False, f'Missing third_party assets: {", ".join(missing)}'
+    return True, ''
+
+
+def test_procedural_mesh_geometry():
+    """Verify the procedural bar OBJ is watertight with flat faces, sharp creases, and a curved end."""
+    assert os.path.isfile(OBJ_PATH), f'Missing procedural mesh: {OBJ_PATH}'
+    V, F = load_obj(OBJ_PATH, cache=False)
+    assert len(V) >= 500
+    assert len(F) >= 1000
+
+    tm = trimesh.Trimesh(vertices=V, faces=F, process=False)
+    assert tm.is_watertight, 'Procedural mesh must be watertight'
+
+    # Check that the mesh has both flat/smooth transitions (small dihedral angles) and sharp creases (> 30 deg)
+    angles_deg = np.degrees(tm.face_adjacency_angles)
+    assert (angles_deg < 2.0).sum() > 200, 'Expected flat faces'
+    assert (angles_deg > 30.0).sum() > 50, 'Expected sharp bevel creases'
+    assert ((angles_deg >= 5.0) & (angles_deg <= 25.0)).sum() > 50, 'Expected smooth curved end'
+
+
+def test_procedural_synth_generation():
+    """Generate the 30-frame procedural synthetic shot and verify frames, masks, and bounds."""
+    cfg = json.load(open(CFG_PATH))
+    out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
+    run_json = os.path.join(out_dir, 'run.json')
+
+    if not os.path.isfile(run_json):
+        synth.make(CFG_PATH)
+
+    assert os.path.isfile(run_json)
+    assert os.path.isfile(os.path.join(out_dir, 'guess.npz'))
+    assert os.path.isfile(os.path.join(out_dir, 'part_ids.npy'))
+    assert os.path.isfile(os.path.join(out_dir, 'gt_bar.npy'))
+
+    f0, f1 = cfg['frames']
+    W, H = cfg['work_size']
+    key_cfg = {k: v for k, v in cfg['key'].items() if k != 'type'}
+
+    for f in (f0, (f0 + f1) // 2, f1):
+        img_path = os.path.join(out_dir, f'f{f:03d}.png')
+        assert os.path.isfile(img_path), f'Missing rendered frame {img_path}'
+        bgr = cv2.imread(img_path)
+        assert bgr is not None and bgr.shape == (H, W, 3)
+        rgb = bgr[:, :, ::-1]
+        mask = backdrop_key_mask(rgb, **key_cfg)
+        area = int((mask > 0).sum())
+        assert area > 10000, f'Frame {f} segmented area too small: {area}'
+        # Ensure object stays clear of the frame border
+        assert mask[0, :].sum() == 0 and mask[-1, :].sum() == 0
+        assert mask[:, 0].sum() == 0 and mask[:, -1].sum() == 0
+
+
+def test_procedural_accuracy():
+    """Run the full MotionK 3D tracker on the 30-frame procedural shot and assert accuracy thresholds."""
+    ready, reason = _cuda_and_trackers_ready()
+    if not ready:
+        if os.environ.get('MOTIONK_REQUIRE_CUDA') == '1':
+            pytest.fail(f'Full accuracy test required but environment not ready: {reason}')
+        pytest.skip(f'Skipping full CUDA accuracy test: {reason}')
+
+    cfg = json.load(open(CFG_PATH))
+    out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
+    run_json = os.path.join(out_dir, 'run.json')
+
+    if not os.path.isfile(run_json):
+        synth.make(CFG_PATH)
+
+    res = subprocess.run(
+        [sys.executable, os.path.join(ROOT, 'track3d.py'), run_json],
+        cwd=ROOT,
+        check=False,
+    )
+    assert res.returncode == 0, f'track3d.py failed with exit code {res.returncode}'
+
+    report = synth.evaluate(CFG_PATH)
+    assert report, 'synth.evaluate returned an empty report'
+
+    for name, metrics in report.items():
+        rot_med = metrics['rot'][0]
+        pos_med = metrics['pos_mm'][0]
+        px_med = metrics['px'][0]
+        assert rot_med < 0.3, f'{name}: median rotation error {rot_med:.3f} deg >= 0.3 deg'
+        assert pos_med < 1.0, f'{name}: median position error {pos_med:.2f} mm >= 1.0 mm'
+        assert px_med < 1.0, f'{name}: median reprojection error {px_med:.2f} px >= 1.0 px'
+
+
+def test_procedural_accuracy_gt_tracks(tmp_path):
+    """Optional CPU/no-tracker verification using ground-truth 2D tracks (set MOTIONK_GT_TRACKS=1)."""
+    if os.environ.get('MOTIONK_GT_TRACKS') != '1':
+        pytest.skip('Set MOTIONK_GT_TRACKS=1 to run the solver with ground-truth tracks')
+
+    from motiontrack.providers.query import query_points
+
+    cfg = json.load(open(CFG_PATH))
+    out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
+    run_json = os.path.join(out_dir, 'run.json')
+    if not os.path.isfile(run_json):
+        synth.make(CFG_PATH)
+
+    run = json.load(open(run_json))
+    work_cache = str(tmp_path / 'cache')
+    os.makedirs(work_cache, exist_ok=True)
+    run['cache'] = work_cache
+    run['out'] = {
+        'motion': str(tmp_path / 'motion.json'),
+        'review_dir': str(tmp_path / 'review'),
+        'video': str(tmp_path / 'review.mp4'),
+        'review_size': [640, 360],
+    }
+    tmp_run = str(tmp_path / 'run.json')
+    json.dump(run, open(tmp_run, 'w'), indent=1)
+
+    # First build masks only
+    r0 = subprocess.run([sys.executable, os.path.join(ROOT, 'track3d.py'), tmp_run, '--stage', 'masks'], cwd=ROOT)
+    assert r0.returncode == 0
+    masks = np.load(os.path.join(work_cache, 'masks.npy'))
+
+    # Populate consensus track cache with exact ground-truth tracks
+    f0, f1 = run['frames']
+    frames = list(range(f0, f1 + 1))
+    qf = [frames.index(f) for f in run['trackers'][0]['query_frames']]
+    gs = run['trackers'][0].get('grid_step', 6)
+    for j, oc in enumerate(run['objects']):
+        pts = {q: query_points(masks[j, q], gs, 4) for q in qf}
+        T = synth.gt_tracks(run, out_dir, oc['name'], oc['part'], pts)
+        cf = np.isfinite(T[..., 0]).astype(np.float32)
+        sd = np.concatenate([np.full(len(pts[q]), q, dtype=np.int64) for q in qf])
+        np.savez(os.path.join(work_cache, f'tracks_consensus_{oc["name"]}.npz'), tracks=T, conf=cf, seed=sd)
+
+    r1 = subprocess.run([sys.executable, os.path.join(ROOT, 'track3d.py'), tmp_run], cwd=ROOT)
+    assert r1.returncode == 0
+
+    # Evaluate against ground truth in out_dir using tmp_path's motion.json
+    orig_motion = json.load(open(run_json))['out']['motion']
+    os.makedirs(os.path.dirname(orig_motion), exist_ok=True)
+    with open(tmp_path / 'motion.json') as src_f, open(orig_motion, 'w') as dst_f:
+        dst_f.write(src_f.read())
+    report = synth.evaluate(CFG_PATH)
+    for name, metrics in report.items():
+        assert metrics['rot'][0] < 0.3
+        assert metrics['pos_mm'][0] < 1.0
+        assert metrics['px'][0] < 1.0
+

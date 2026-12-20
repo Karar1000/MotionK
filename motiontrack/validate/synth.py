@@ -120,25 +120,59 @@ def smooth_path(F, amp, rng, n=3):
     return amp * out / n
 
 
+def _gl_camera_rows(Fn, pos=(0.0, 0.0, 2.3)):
+    """Stationary GL camera->world 4x4 row matrices at `pos`, looking down -Z."""
+    C = np.repeat(np.eye(4)[None], Fn, 0)
+    C[:, 3, :3] = np.asarray(pos, dtype=np.float64)
+    return C
+
+
+def _const_world_rows(Fn, rvec_deg=(0.0, 0.0, 0.0), pos=(0.0, 0.0, 0.0), scale=1.0):
+    """Constant 4x4 object->world row matrices from Euler/axis-angle degrees, position, and scale."""
+    Rw = rodrigues(np.radians(np.asarray(rvec_deg, dtype=np.float64)))
+    M = np.eye(4)
+    M[:3, :3] = (float(scale) * Rw).T
+    M[3, :3] = np.asarray(pos, dtype=np.float64)
+    return np.repeat(M[None], Fn, 0)
+
+
 def make(cfg_path):
     cfg = json.load(open(cfg_path))
     base = os.path.dirname(os.path.abspath(cfg_path))
     P = lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
-    src = json.load(open(P(cfg['synth']['from'])))
-    sbase = os.path.dirname(P(cfg['synth']['from']))
+    if 'from' in cfg['synth']:
+        src = json.load(open(P(cfg['synth']['from'])))
+        sbase = os.path.dirname(P(cfg['synth']['from']))
+    else:
+        src = cfg
+        sbase = base
     SP = lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(sbase, p))
     f0, f1 = src['frames']; frames = list(range(f0, f1 + 1)); Fn = len(frames)
     W, H = src['work_size']
-    C = np.load(SP(src['camera']['npz']))[src['camera']['key']]
-    cam = Camera.from_gl_rows(C, W, H, *src['camera']['tan_half'])
-    V, Fc = load_obj(SP(src['mesh']['obj'])); pid = np.load(SP(src['mesh']['part_ids']))
-    rng = np.random.default_rng(cfg['synth'].get('seed', 1))
     out_dir = P(cfg['synth']['out_dir']); os.makedirs(out_dir, exist_ok=True)
+    if 'npz' in src['camera']:
+        C = np.load(SP(src['camera']['npz']))[src['camera']['key']]
+    else:
+        C = _gl_camera_rows(Fn, src['camera'].get('pos', (0.0, 0.0, 2.3)))
+    cam = Camera.from_gl_rows(C, W, H, *src['camera']['tan_half'])
+    V, Fc = load_obj(SP(src['mesh']['obj']))
+    if 'part_ids' in src['mesh']:
+        part_ids_path = SP(src['mesh']['part_ids'])
+        pid = np.load(part_ids_path)
+    else:
+        pid = np.zeros(len(V), dtype=np.int32)
+        part_ids_path = os.path.join(out_dir, 'part_ids.npy')
+        np.save(part_ids_path, pid)
+    rng = np.random.default_rng(cfg['synth'].get('seed', 1))
     amp_rot = np.radians(cfg['synth'].get('amp_rot_deg', [6, 6, 9]))   # turn, tilt, spin
     amp_pos = np.array(cfg['synth'].get('amp_pos_m', [0.01, 0.01, 0.04]))
     objs, guesses, gts = [], {}, {}
     for oc in src['objects']:
-        Mi = np.load(SP(oc['init']['npz']))[oc['init']['key']]
+        if 'npz' in oc['init']:
+            Mi = np.load(SP(oc['init']['npz']))[oc['init']['key']]
+        else:
+            Mi = _const_world_rows(Fn, oc['init'].get('rvec_deg', (0, 0, 0)),
+                                   oc['init'].get('pos', (0, 0, 0)), oc['init'].get('scale', 1.0))
         sref = float(np.cbrt(np.linalg.det(Mi[frames.index(oc.get('scale_from_frame', f0))][:3, :3])))
         ob = MeshObject(oc['name'], V, Fc[(pid[Fc] == oc['part']).all(1)], scale=sref)
         c = ob.V.mean(0)
@@ -169,9 +203,10 @@ def make(cfg_path):
             print('rendered', f, flush=True)
     # tracker config for the synthetic shot (starts from the unperturbed guess)
     run = dict(src)
+    run.pop('synth', None)
     run['footage'] = {'pattern': os.path.join(out_dir, 'f{f:03d}.png')}
-    run['camera'] = dict(src['camera'], npz=os.path.join(out_dir, 'guess.npz'), key='C')
-    run['mesh'] = {'obj': SP(src['mesh']['obj']), 'part_ids': SP(src['mesh']['part_ids'])}
+    run['camera'] = {'npz': os.path.join(out_dir, 'guess.npz'), 'key': 'C', 'tan_half': src['camera']['tan_half']}
+    run['mesh'] = {'obj': SP(src['mesh']['obj']), 'part_ids': part_ids_path}
     run['objects'] = [dict(oc, init={'npz': os.path.join(out_dir, 'guess.npz'), 'key': oc['name']})
                       for oc in src['objects']]
     run['cache'] = os.path.join(out_dir, 'cache')
@@ -233,6 +268,7 @@ def evaluate(cfg_path):
               f'pos median {agg["pos_mm"][0]:.2f} mm  reproj median {agg["px"][0]:.2f} max {agg["px"][1]:.2f} px '
               f'(guess {agg["px0"][0]:.1f})')
     json.dump(report, open(os.path.join(out_dir, 'eval.json'), 'w'), indent=1)
+    return report
 
 
 
