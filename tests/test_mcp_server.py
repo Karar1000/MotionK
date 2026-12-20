@@ -127,9 +127,10 @@ def test_mcp_async_jobs_status_and_cancel(tmp_path):
         assert job['state'] == 'running'
         assert os.path.dirname(job['log_path']) == os.path.realpath(str(cache_dir))
 
-        # 2. Poll job_status until the short dummy job finishes (error on missing frames)
+        # 2. Poll job_status against a generous deadline until the short dummy job finishes
         st = None
-        for _ in range(40):
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline:
             r_st = _rpc(proc, {
                 'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
                 'params': {'name': 'job_status', 'arguments': {'job_id': job['job_id']}},
@@ -139,7 +140,7 @@ def test_mcp_async_jobs_status_and_cancel(tmp_path):
             if st['state'] != 'running':
                 break
             time.sleep(0.1)
-        assert st['state'] in ('done', 'error')
+        assert st is not None and st['state'] in ('done', 'error'), f'Job did not finish before deadline: {st}'
         assert os.path.isfile(st['log_path'])
         assert isinstance(st['log_tail'], list)
 
