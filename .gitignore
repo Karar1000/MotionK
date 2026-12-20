@@ -1,0 +1,20 @@
+# data, caches and results stay local (footage, meshes and caches are large and not ours to share)
+cache/
+out/
+seed/
+third_party/
+review/
+*.npz
+*.npy
+*.mp4
+*.mov
+*.png
+*.jpg
+*.log
+*.pth
+__pycache__/
+dev/_*
+# old debug scripts that depend on a local scratch folder
+dev/dbg_gt.py
+dev/dbg_seq.py
+dev/dbg_seq_gt.py

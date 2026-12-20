@@ -1,0 +1,8 @@
+# tested with Python 3.14, CUDA 12.8, RTX 4080
+numpy>=2.4
+scipy>=1.18
+opencv-python>=5.0
+trimesh>=5.2
+embreex            # fast ray casting for trimesh
+torch>=2.11        # CUDA build: https://pytorch.org/get-started/locally/
+matplotlib         # dev plots only
