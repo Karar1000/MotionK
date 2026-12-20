@@ -1,0 +1,251 @@
+"""Contract tests for the P6 website recorder against docs/CAPTURE_BUNDLE.md (P2).
+
+Tests:
+  1. Deterministic capture & replay (zero pixel difference across two runs).
+  2. Known motion timeline (element positions within 0.01 px, uniform stepped timeline_ms).
+  3. Smooth-scroll site (Lenis-style wheel-driven inertia scroll responds to real wheel events).
+  4. Replay with JS override swaps animation behavior cleanly.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from motiontrack.web.recorder import record_page, replay_bundle
+
+
+def _read_jsonl(path):
+    rows = []
+    with open(path, 'r', encoding='utf-8') as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+    return rows
+
+
+def _find_el(row, eid):
+    for e in row['elements']:
+        if e['id'] == eid:
+            return e
+    raise KeyError(f'Element {eid!r} not found in frame {row["frame"]}')
+
+
+def test_deterministic_capture(tmp_path):
+    """P2 Test 1: Recording the same page twice with the same inputs gives zero pixel difference."""
+    html = tmp_path / 'det.html'
+    html.write_text("""<!doctype html>
+<html>
+<head>
+<style>
+  body { margin: 0; background: #18181b; overflow: hidden; }
+  @keyframes drift { from { transform: translate(0px, 0px); } to { transform: translate(180px, 60px); } }
+  #css-box {
+    position: absolute; left: 40px; top: 40px; width: 64px; height: 64px;
+    background: #38bdf8; animation: drift 0.5s linear forwards;
+  }
+  #raf-box {
+    position: absolute; left: 40px; top: 160px; width: 64px; height: 64px;
+    background: #f43f5e;
+  }
+</style>
+</head>
+<body>
+  <div id="css-box"></div>
+  <div id="raf-box"></div>
+  <script>
+    const jitter = Math.floor(Math.random() * 50);
+    let hoverCount = 0;
+    window.addEventListener('pointermove', () => { hoverCount++; });
+    function tick() {
+      const t = performance.now() / 1000.0;
+      const x = 40 + jitter + t * 200 + hoverCount * 3;
+      document.getElementById('raf-box').style.left = x + 'px';
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
+""", encoding='utf-8')
+
+    inputs = [
+        {'frame': 0, 'type': 'pointermove', 'x': 100, 'y': 100},
+        {'frame': 3, 'type': 'pointermove', 'x': 150, 'y': 120},
+        {'frame': 6, 'type': 'pointermove', 'x': 200, 'y': 140},
+    ]
+
+    url = html.as_uri()
+    out_a = tmp_path / 'run_a'
+    out_b = tmp_path / 'run_b'
+
+    record_page(url, out_a, fps=60, frame_count=15, viewport=(480, 300), inputs=inputs, random_seed=42)
+    replay_bundle(out_a, out_b)
+
+    manifest = json.loads((out_a / 'manifest.json').read_text(encoding='utf-8'))
+    assert manifest['bundle_version'] == 1
+    assert manifest['clock']['mode'] == 'virtual'
+    assert manifest['clock']['frame_count'] == 15
+    assert manifest['frames']['lossless'] is True
+    assert manifest['frame_size_px'] == [480, 300]
+
+    for i in range(15):
+        img_a = cv2.imread(str(out_a / 'frames' / f'{i:06d}.png'), cv2.IMREAD_UNCHANGED)
+        img_b = cv2.imread(str(out_b / 'frames' / f'{i:06d}.png'), cv2.IMREAD_UNCHANGED)
+        assert img_a is not None and img_b is not None
+        assert img_a.shape == (300, 480, 3)
+        diff = int(np.abs(img_a.astype(np.int16) - img_b.astype(np.int16)).max())
+        assert diff == 0, f'Frame {i} differed by max {diff} levels across deterministic runs'
+
+
+def test_known_motion_accuracy(tmp_path):
+    """P2 Test 2: Known analytical timeline matches hints.jsonl within 0.01 px and steps timeline_ms uniformly."""
+    html = tmp_path / 'known_motion.html'
+    # Analytical ease-in-out cubic driven by performance.now() (the same clock GSAP's ticker uses):
+    # x(t) = 20 + 300 * easeInOutCubic(clamp(t / 500ms, 0, 1))
+    html.write_text("""<!doctype html>
+<html>
+<head>
+<style>
+  body { margin: 0; background: #ffffff; }
+  #mover {
+    position: absolute; left: 0px; top: 80px; width: 40px; height: 40px;
+    background: #10b981; will-change: transform;
+  }
+</style>
+</head>
+<body>
+  <div id="mover"></div>
+  <script>
+    const el = document.getElementById('mover');
+    function easeInOutCubic(p) {
+      return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    }
+    function update() {
+      const p = Math.min(1, Math.max(0, performance.now() / 500.0));
+      const x = 20.0 + 300.0 * easeInOutCubic(p);
+      el.style.transform = `translate3d(${x}px, 0px, 0px)`;
+      requestAnimationFrame(update);
+    }
+    requestAnimationFrame(update);
+  </script>
+</body>
+</html>
+""", encoding='utf-8')
+
+    fps = 60
+    n_frames = 31  # 0..500 ms inclusive
+    out_dir = tmp_path / 'known'
+    record_page(html.as_uri(), out_dir, fps=fps, frame_count=n_frames, viewport=(480, 240))
+
+    hints = _read_jsonl(out_dir / 'hints.jsonl')
+    assert len(hints) == n_frames
+
+    tl0 = hints[0]['timeline_ms']
+    assert tl0 is not None
+
+    dt = 1000.0 / fps
+    for i, row in enumerate(hints):
+        expected_t = i * dt
+        assert abs(row['clock_ms'] - expected_t) < 1e-9
+        # Chromium quantizes document.timeline.currentTime to ~0.1 ms when not crossOriginIsolated
+        assert abs((row['timeline_ms'] - tl0) - expected_t) <= 0.15, (
+            f'Frame {i}: timeline_ms delta {row["timeline_ms"] - tl0:.3f} vs expected {expected_t:.3f}'
+        )
+
+        # Compare element X position against analytical easeInOutCubic
+        p = min(1.0, max(0.0, expected_t / 500.0))
+        eased = 4 * p ** 3 if p < 0.5 else 1.0 - ((-2 * p + 2) ** 3) / 2.0
+        expected_x = 20.0 + 300.0 * eased
+        el = _find_el(row, '#mover')
+        actual_x = el['rect'][0]
+        assert abs(actual_x - expected_x) <= 0.01, (
+            f'Frame {i}: actual_x={actual_x:.5f} vs expected_x={expected_x:.5f}'
+        )
+
+
+def test_smooth_scroll_wheel(tmp_path):
+    """P2 Test 3: Lenis-style wheel-driven smooth-scroll page scrolls when driven by wheel events."""
+    html = tmp_path / 'lenis_like.html'
+    html.write_text("""<!doctype html>
+<html>
+<head>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f172a; }
+  #content { position: relative; will-change: transform; height: 1000px; }
+  #hero { position: absolute; left: 40px; top: 220px; width: 200px; height: 60px; background: #6366f1; }
+</style>
+</head>
+<body>
+  <div id="content">
+    <div id="hero">Hero</div>
+  </div>
+  <script>
+    // Lenis-style smooth scroll: responds ONLY to real wheel events, never window.scrollTo
+    let targetY = 0;
+    let currentY = 0;
+    window.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      targetY = Math.max(0, targetY + e.deltaY);
+    }, { passive: false });
+
+    function raf() {
+      currentY += (targetY - currentY) * 0.2;
+      document.getElementById('content').style.transform = `translate3d(0px, ${-currentY}px, 0px)`;
+      requestAnimationFrame(raf);
+    }
+    requestAnimationFrame(raf);
+  </script>
+</body>
+</html>
+""", encoding='utf-8')
+
+    # Send 5 real wheel events (40 px each = 200 px total target scroll)
+    inputs = [
+        {'frame': f, 'type': 'wheel', 'x': 240, 'y': 150, 'deltaX': 0, 'deltaY': 40, 'deltaMode': 0}
+        for f in (2, 4, 6, 8, 10)
+    ]
+
+    out_dir = tmp_path / 'smooth_scroll'
+    record_page(html.as_uri(), out_dir, fps=60, frame_count=30, viewport=(480, 300), inputs=inputs)
+
+    hints = _read_jsonl(out_dir / 'hints.jsonl')
+    ys = [_find_el(row, '#hero')['rect'][1] for row in hints]
+
+    # Before wheel events (frames 0..2), hero stays at y = 220
+    assert abs(ys[0] - 220.0) < 0.01
+    assert abs(ys[2] - 220.0) < 0.01
+    # After wheel events, hero scrolls smoothly upward (smaller y) monotonically toward y = 20
+    assert ys[10] < ys[4] < ys[2]
+    assert ys[-1] < 40.0, f'Expected smooth scroll to move hero near y=20, got final y={ys[-1]:.2f}'
+
+
+def test_replay_with_override(tmp_path):
+    """Verify replay_bundle applies an override script cleanly."""
+    html = tmp_path / 'orig.html'
+    html.write_text("""<!doctype html>
+<html><body style="margin:0;background:#000">
+<div id="box" style="width:100px;height:100px;background:#ff0000"></div>
+</body></html>
+""", encoding='utf-8')
+
+    override_js = tmp_path / 'override.js'
+    override_js.write_text("document.getElementById('box').style.background = '#00ff00';", encoding='utf-8')
+
+    orig_dir = tmp_path / 'orig'
+    rep_dir = tmp_path / 'replayed'
+    record_page(html.as_uri(), orig_dir, fps=60, frame_count=3, viewport=(200, 200))
+    replay_bundle(orig_dir, rep_dir, override={'kind': 'script', 'path': str(override_js)})
+
+    img_orig = cv2.imread(str(orig_dir / 'frames' / '000000.png'))
+    img_rep = cv2.imread(str(rep_dir / 'frames' / '000000.png'))
+    # BGR: original is red (0, 0, 255), overridden is green (0, 255, 0)
+    assert tuple(img_orig[50, 50]) == (0, 0, 255)
+    assert tuple(img_rep[50, 50]) == (0, 255, 0)
