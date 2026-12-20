@@ -1,0 +1,552 @@
+"""Frozen-clock Playwright + CDP website recorder and replay engine (P6).
+
+Writes and replays Capture Bundle v1 as specified in docs/CAPTURE_BUNDLE.md:
+  bundle_dir/
+    manifest.json
+    frames/000000.png, 000001.png, ...
+    inputs.jsonl
+    hints.jsonl
+    replay.json
+    freeze-clock-and-seed.js
+    capture.har  (for http/https URLs)
+
+CLI usage:
+    python -m motiontrack.web.recorder record <url> <out_dir> --fps 60 --frames 120
+    python -m motiontrack.web.recorder replay <bundle_dir> <out_dir> [--override path.js]
+"""
+import argparse
+import asyncio
+import base64
+import datetime
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from playwright.async_api import async_playwright
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLOCK_JS_PATH = os.path.join(HERE, 'clock.js')
+
+# Deterministic high monotonic base for CDP HeadlessExperimental.beginFrame (ms).
+# Must exceed Chromium's internal TimeTicks::Now() so frameTimeTicks is never clamped.
+_BEGIN_FRAME_BASE_TICKS_MS = 2_000_000_000_000.0
+
+_CHROMIUM_ARGS = [
+    '--enable-begin-frame-control',
+    '--run-all-compositor-stages-before-draw',
+    '--disable-new-content-rendering-timeout',
+    '--deterministic-mode',
+    '--disable-gpu-vsync',
+    '--font-render-hinting=none',
+    '--disable-background-timer-throttling',
+]
+
+_HINTS_JS = r"""
+() => {
+  function domId(el) {
+    if (el.dataset && el.dataset.motionkId) return el.dataset.motionkId;
+    if (el.id) return '#' + el.id;
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {
+      let tag = cur.tagName.toLowerCase();
+      if (cur.id) {
+        parts.unshift('#' + cur.id);
+        break;
+      }
+      let idx = 1;
+      let sib = cur.previousElementSibling;
+      while (sib) {
+        if (sib.tagName === cur.tagName) idx++;
+        sib = sib.previousElementSibling;
+      }
+      parts.unshift(tag + ':nth-of-type(' + idx + ')');
+      cur = cur.parentElement;
+    }
+    return parts.join('>');
+  }
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const elements = [];
+  const all = document.body ? document.body.querySelectorAll('*') : [];
+  for (const el of all) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'link' || tag === 'meta') continue;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    if (r.right < -2 || r.bottom < -2 || r.left > vw + 2 || r.top > vh + 2) continue;
+    let text = '';
+    if (el.childElementCount === 0 && el.textContent) {
+      text = el.textContent.trim().slice(0, 80);
+    }
+    elements.push({
+      id: domId(el),
+      tag: tag,
+      text: text,
+      rect: [r.left, r.top, r.width, r.height],
+      transform: st.transform,
+      opacity: parseFloat(st.opacity),
+      clip_path: st.clipPath,
+      filter: st.filter,
+    });
+  }
+  return {
+    timeline_ms: document.timeline ? Number(document.timeline.currentTime) : null,
+    scroll: [window.scrollX || 0, window.scrollY || 0],
+    elements: elements,
+  };
+}
+"""
+
+_DISABLE_ANIMATIONS_JS = r"""
+() => {
+  const style = document.createElement('style');
+  style.id = '__motionk_disable_anim';
+  style.textContent = '*, *::before, *::after { animation: none !important; transition: none !important; }';
+  (document.head || document.documentElement).appendChild(style);
+  for (const a of document.getAnimations()) {
+    try { a.cancel(); } catch (_) {}
+  }
+}
+"""
+
+
+def _git_commit_short():
+    try:
+        out = subprocess.check_output(
+            ['git', 'rev-parse', '--short', 'HEAD'],
+            cwd=HERE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return out.strip()
+    except Exception:
+        return 'unknown'
+
+
+def _parse_iso_ms(iso_str):
+    s = iso_str.replace('Z', '+00:00')
+    dt = datetime.datetime.fromisoformat(s)
+    return int(dt.timestamp() * 1000)
+
+
+def _load_inputs(inputs):
+    """Accept a list of event dicts or a path to an inputs.jsonl file."""
+    if inputs is None:
+        return []
+    if isinstance(inputs, (str, os.PathLike)):
+        events = []
+        with open(inputs, 'r', encoding='utf-8') as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    events.append(json.loads(line))
+        return events
+    return [dict(e) for e in inputs]
+
+
+def _schedule_input(cdp, ev):
+    """Schedule a single Capture Bundle v1 input event via raw CDP Input domain.
+
+    Returns an asyncio.Task so wheel/pointer events that wait for the next compositor
+    beginFrame do not deadlock under --enable-begin-frame-control.
+    """
+    typ = ev['type']
+    if typ == 'pointermove':
+        coro = cdp.send('Input.dispatchMouseEvent', {
+            'type': 'mouseMoved',
+            'x': float(ev['x']),
+            'y': float(ev['y']),
+            'pointerType': ev.get('pointerType', 'mouse'),
+        })
+    elif typ == 'wheel':
+        coro = cdp.send('Input.dispatchMouseEvent', {
+            'type': 'mouseWheel',
+            'x': float(ev.get('x', 0)),
+            'y': float(ev.get('y', 0)),
+            'deltaX': float(ev.get('deltaX', 0)),
+            'deltaY': float(ev.get('deltaY', 0)),
+        })
+    elif typ in ('pointerdown', 'pointerup'):
+        btn_map = {0: 'left', 1: 'middle', 2: 'right'}
+        btn = btn_map.get(ev.get('button', 0), 'left')
+        coro = cdp.send('Input.dispatchMouseEvent', {
+            'type': 'mousePressed' if typ == 'pointerdown' else 'mouseReleased',
+            'x': float(ev['x']),
+            'y': float(ev['y']),
+            'button': btn,
+            'clickCount': int(ev.get('clickCount', 1)),
+            'pointerType': ev.get('pointerType', 'mouse'),
+        })
+    elif typ in ('keydown', 'keyup'):
+        coro = cdp.send('Input.dispatchKeyEvent', {
+            'type': 'keyDown' if typ == 'keydown' else 'keyUp',
+            'key': ev.get('key', ''),
+            'code': ev.get('code', ''),
+        })
+    else:
+        raise ValueError(f'Unsupported input event type: {typ!r}')
+    return asyncio.create_task(coro)
+
+
+def _filter_changed_elements(elements, prev_by_id):
+    """Keep elements that are new or changed since the previous frame (always full on frame 0)."""
+    if prev_by_id is None:
+        return elements, {e['id']: e for e in elements}
+    changed = []
+    curr_by_id = {}
+    for e in elements:
+        eid = e['id']
+        curr_by_id[eid] = e
+        if prev_by_id.get(eid) != e:
+            changed.append(e)
+    return changed, curr_by_id
+
+
+async def _record_page_async(
+    url,
+    out_dir,
+    *,
+    fps=60,
+    frame_count=60,
+    viewport=(1440, 900),
+    device_pixel_ratio=1,
+    inputs=None,
+    collect_hints=True,
+    hints_diff_only=False,
+    random_seed=1,
+    fixed_date='2026-01-01T00:00:00Z',
+    wait_fonts=True,
+    network_idle_ms=200,
+    record_har=True,
+    har_replay_path=None,
+    override=None,
+    notes='',
+):
+    out_dir = os.path.abspath(out_dir)
+    frames_dir = os.path.join(out_dir, 'frames')
+    os.makedirs(frames_dir, exist_ok=True)
+
+    css_w, css_h = int(viewport[0]), int(viewport[1])
+    dpr = float(device_pixel_ratio)
+    events = _load_inputs(inputs)
+    events_by_frame = {}
+    for ev in events:
+        events_by_frame.setdefault(int(ev['frame']), []).append(ev)
+
+    # Copy init script into bundle so replay.json is self-contained
+    init_script_name = 'freeze-clock-and-seed.js'
+    init_script_dest = os.path.join(out_dir, init_script_name)
+    shutil.copyfile(CLOCK_JS_PATH, init_script_dest)
+    clock_js = Path(CLOCK_JS_PATH).read_text(encoding='utf-8')
+    fixed_date_ms = _parse_iso_ms(fixed_date)
+    init_bootstrap = (
+        f'window.__MOTIONK_INIT__ = {json.dumps({"fixedDateMs": fixed_date_ms, "seed": int(random_seed)})};\n'
+        + clock_js
+    )
+
+    is_http = url.startswith('http://') or url.startswith('https://')
+    har_name = 'capture.har' if (is_http and (record_har or har_replay_path)) else None
+    har_dest = os.path.join(out_dir, har_name) if har_name else None
+
+    # Normalize override: None | str | {"kind": "script"|"html", "path": "..."}
+    ov_spec = None
+    if override is not None:
+        if isinstance(override, str):
+            kind = 'html' if override.lower().endswith(('.html', '.htm')) else 'script'
+            ov_spec = {'kind': kind, 'path': os.path.abspath(override)}
+        else:
+            ov_spec = {'kind': override['kind'], 'path': os.path.abspath(override['path'])}
+
+    dt_ms = 1000.0 / float(fps)
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True, args=_CHROMIUM_ARGS)
+        ctx_kwargs = {
+            'viewport': {'width': css_w, 'height': css_h},
+            'device_scale_factor': dpr,
+        }
+        if is_http and record_har and not har_replay_path:
+            ctx_kwargs['record_har_path'] = har_dest
+            ctx_kwargs['record_har_mode'] = 'full'
+
+        ctx = await browser.new_context(**ctx_kwargs)
+        await ctx.add_init_script(init_bootstrap)
+
+        page = await ctx.new_page()
+        if har_replay_path and os.path.isfile(har_replay_path):
+            await page.route_from_har(har_replay_path, update=False)
+            if har_dest and os.path.abspath(har_replay_path) != os.path.abspath(har_dest):
+                shutil.copyfile(har_replay_path, har_dest)
+
+        cdp = await ctx.new_cdp_session(page)
+
+        if ov_spec and ov_spec['kind'] == 'html':
+            html_text = Path(ov_spec['path']).read_text(encoding='utf-8')
+            await page.set_content(html_text, wait_until='load')
+        else:
+            await page.goto(url, wait_until='load')
+
+        if wait_fonts:
+            await page.evaluate('() => document.fonts ? document.fonts.ready : Promise.resolve()')
+        if is_http and network_idle_ms and network_idle_ms > 0:
+            try:
+                await page.wait_for_load_state('networkidle', timeout=max(1000, int(network_idle_ms) * 5))
+            except Exception:
+                pass
+
+        if ov_spec and ov_spec['kind'] == 'script':
+            await page.evaluate(_DISABLE_ANIMATIONS_JS)
+            await page.add_script_tag(path=ov_spec['path'])
+
+        browser_version = browser.version
+        user_agent = await page.evaluate('() => navigator.userAgent')
+
+        hints_fh = open(os.path.join(out_dir, 'hints.jsonl'), 'w', encoding='utf-8') if collect_hints else None
+        prev_elements = None
+        pending_inputs = []
+
+        # Align frameTimeTicks to an exact integer-ms offset relative to the current timeline
+        # so CSS/WAAPI animations never straddle Chromium's 0.1 ms timer quantization across runs.
+        base_ticks = _BEGIN_FRAME_BASE_TICKS_MS
+
+        # Warm-up: some Chromium builds (e.g. 161 on Windows) return hasDamage without screenshotData
+        # for the very first BeginFrame after navigation. Step before t=0 until it produces a picture.
+        prev_png_bytes = None
+        for w in range(10):
+            wr = await cdp.send('HeadlessExperimental.beginFrame', {
+                'frameTimeTicks': base_ticks - (10 - w) * dt_ms,
+                'interval': dt_ms,
+                'screenshot': {'format': 'png'},
+            })
+            if wr.get('screenshotData'):
+                prev_png_bytes = base64.b64decode(wr['screenshotData'])
+                break
+
+        try:
+            for i in range(int(frame_count)):
+                t_ms = i * dt_ms
+                await page.evaluate('(t) => window.__motionk && window.__motionk.setTime(t)', t_ms)
+
+                # Deterministically step CSS/WAAPI animations on the exact frame clock so
+                # Chromium's per-process TimeClamper (0.1 ms jitter) cannot cause pixel diffs.
+                await page.evaluate("""(ms) => {
+                  if (!window.__motionkAnimStart) window.__motionkAnimStart = new WeakMap();
+                  const map = window.__motionkAnimStart;
+                  for (const a of document.getAnimations()) {
+                    if (!map.has(a)) {
+                      map.set(a, ms === 0 ? 0 : ms);
+                      try { a.pause(); } catch (_) {}
+                    }
+                    const t0 = map.get(a);
+                    try { a.currentTime = Math.max(0, ms - t0); } catch (_) {}
+                  }
+                }""", t_ms)
+
+                res = await cdp.send('HeadlessExperimental.beginFrame', {
+                    'frameTimeTicks': base_ticks + t_ms,
+                    'interval': dt_ms,
+                    'screenshot': {'format': 'png'},
+                })
+                b64 = res.get('screenshotData')
+                if b64:
+                    png_bytes = base64.b64decode(b64)
+                    prev_png_bytes = png_bytes
+                elif not res.get('hasDamage', True) and prev_png_bytes is not None:
+                    # Nothing changed on screen this frame; reuse the previous lossless PNG.
+                    png_bytes = prev_png_bytes
+                else:
+                    raise RuntimeError(f'HeadlessExperimental.beginFrame returned no screenshotData at frame {i}')
+
+                frame_path = os.path.join(frames_dir, f'{i:06d}.png')
+                with open(frame_path, 'wb') as img_fh:
+                    img_fh.write(png_bytes)
+
+                if hints_fh is not None:
+                    h = await page.evaluate(_HINTS_JS)
+                    els = h['elements']
+                    if hints_diff_only:
+                        els, prev_elements = _filter_changed_elements(els, prev_elements)
+                    row = {
+                        'frame': i,
+                        'timeline_ms': h['timeline_ms'],
+                        'clock_ms': t_ms,
+                        'scroll': h['scroll'],
+                        'elements': els,
+                    }
+                    hints_fh.write(json.dumps(row, separators=(',', ':')) + '\n')
+
+                for ev in events_by_frame.get(i, ()):
+                    pending_inputs.append(_schedule_input(cdp, ev))
+                if pending_inputs:
+                    # Yield briefly so CDP sends the queued input before the next beginFrame
+                    await asyncio.sleep(0.002)
+                    # Prune completed input tasks
+                    pending_inputs = [t for t in pending_inputs if not t.done()]
+        finally:
+            for t in pending_inputs:
+                if not t.done():
+                    t.cancel()
+            if pending_inputs:
+                await asyncio.gather(*pending_inputs, return_exceptions=True)
+            if hints_fh is not None:
+                hints_fh.close()
+            await ctx.close()
+            await browser.close()
+
+    # Write inputs.jsonl
+    with open(os.path.join(out_dir, 'inputs.jsonl'), 'w', encoding='utf-8') as fh:
+        for ev in events:
+            fh.write(json.dumps(ev, separators=(',', ':')) + '\n')
+
+    # Write manifest.json
+    manifest = {
+        'bundle_version': 1,
+        'source': {
+            'kind': 'browser',
+            'url': url,
+            'browser': f'Chromium {browser_version}',
+            'user_agent': user_agent,
+        },
+        'viewport': {
+            'css_width': css_w,
+            'css_height': css_h,
+            'device_pixel_ratio': dpr,
+        },
+        'frame_size_px': [int(round(css_w * dpr)), int(round(css_h * dpr))],
+        'clock': {
+            'mode': 'virtual',
+            'fps': fps,
+            'frame_count': int(frame_count),
+            'frame_times_ms': 'uniform',
+        },
+        'frames': {
+            'format': 'png',
+            'color_space': 'srgb',
+            'lossless': True,
+        },
+        'recorder': {
+            'name': 'motiontrack.web.recorder',
+            'version': '0.1.0',
+            'commit': _git_commit_short(),
+        },
+        'notes': notes,
+    }
+    with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as fh:
+        json.dump(manifest, fh, indent=2)
+
+    # Write replay.json
+    replay = {
+        'url': url,
+        'viewport': {
+            'css_width': css_w,
+            'css_height': css_h,
+            'device_pixel_ratio': dpr,
+        },
+        'fps': fps,
+        'frame_count': int(frame_count),
+        'warmup': {
+            'wait_fonts': bool(wait_fonts),
+            'network_idle_ms': int(network_idle_ms),
+        },
+        'init_script': init_script_name,
+        'random_seed': int(random_seed),
+        'fixed_date': fixed_date,
+        'network': har_name,
+        'inputs': 'inputs.jsonl',
+        'override': ov_spec,
+    }
+    with open(os.path.join(out_dir, 'replay.json'), 'w', encoding='utf-8') as fh:
+        json.dump(replay, fh, indent=2)
+
+    return out_dir
+
+
+def record_page(url, out_dir, **kwargs):
+    """Drive a page on a frozen, stepped CDP clock and write a Capture Bundle v1 directory."""
+    return asyncio.run(_record_page_async(url, out_dir, **kwargs))
+
+
+def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True):
+    """Replay an existing Capture Bundle v1 directory into out_dir, optionally with an override."""
+    bundle_dir = os.path.abspath(bundle_dir)
+    replay = json.loads(Path(os.path.join(bundle_dir, 'replay.json')).read_text(encoding='utf-8'))
+    vp = replay['viewport']
+    warmup = replay.get('warmup', {})
+    inputs_path = os.path.join(bundle_dir, replay['inputs']) if replay.get('inputs') else None
+    har_path = os.path.join(bundle_dir, replay['network']) if replay.get('network') else None
+    ov = override if override is not None else replay.get('override')
+
+    return record_page(
+        replay['url'],
+        out_dir,
+        fps=replay['fps'],
+        frame_count=replay['frame_count'],
+        viewport=(vp['css_width'], vp['css_height']),
+        device_pixel_ratio=vp.get('device_pixel_ratio', 1),
+        inputs=inputs_path,
+        collect_hints=collect_hints,
+        random_seed=replay.get('random_seed', 1),
+        fixed_date=replay.get('fixed_date', '2026-01-01T00:00:00Z'),
+        wait_fonts=warmup.get('wait_fonts', True),
+        network_idle_ms=warmup.get('network_idle_ms', 0),
+        record_har=False,
+        har_replay_path=har_path,
+        override=ov,
+    )
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='MotionK frozen-clock website recorder (Capture Bundle v1)')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+
+    rec = sub.add_parser('record', help='Record a URL into a Capture Bundle v1 directory')
+    rec.add_argument('url')
+    rec.add_argument('out_dir')
+    rec.add_argument('--fps', type=float, default=60)
+    rec.add_argument('--frames', type=int, default=60)
+    rec.add_argument('--width', type=int, default=1440)
+    rec.add_argument('--height', type=int, default=900)
+    rec.add_argument('--dpr', type=float, default=1.0)
+    rec.add_argument('--inputs', default=None, help='Path to inputs.jsonl')
+    rec.add_argument('--no-hints', action='store_true')
+    rec.add_argument('--seed', type=int, default=1)
+
+    rep = sub.add_parser('replay', help='Replay an existing Capture Bundle v1 directory')
+    rep.add_argument('bundle_dir')
+    rep.add_argument('out_dir')
+    rep.add_argument('--override', default=None, help='Optional override JS or HTML file path')
+    rep.add_argument('--no-hints', action='store_true')
+
+    args = ap.parse_args(argv)
+    if args.cmd == 'record':
+        out = record_page(
+            args.url,
+            args.out_dir,
+            fps=args.fps,
+            frame_count=args.frames,
+            viewport=(args.width, args.height),
+            device_pixel_ratio=args.dpr,
+            inputs=args.inputs,
+            collect_hints=not args.no_hints,
+            random_seed=args.seed,
+        )
+        print('recorded bundle:', out)
+    elif args.cmd == 'replay':
+        out = replay_bundle(
+            args.bundle_dir,
+            args.out_dir,
+            override=args.override,
+            collect_hints=not args.no_hints,
+        )
+        print('replayed bundle:', out)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
