@@ -13,6 +13,11 @@ Config (paths relative to the config file's folder unless absolute):
   out:         {"motion": "...json", "review_dir": "...", "video": "...mp4", "review_size": [854,480]}
   export:      {"houdini": {"path": "...json", "pivots": "pose_params.json"}}
 """
+import os as _os
+# The solver does thousands of small dense solves (6F x 6F). A multi-threaded BLAS makes each one up to ~300x slower
+# (thread wake-up per call: 104 ms vs 0.34 ms for 180x180 on a 20-thread CPU), so default it to one thread.
+# Must run before NumPy is imported; set OPENBLAS_NUM_THREADS yourself to override. (MKL is left alone: torch uses it.)
+_os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import os
 import sys
 import json

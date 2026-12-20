@@ -19,6 +19,7 @@ Solve order
   3. joint resection-intersection: pose LM per object, anchor re-triangulation, global step for
      shape + focal, crease matching, outlier pruning; robust scales tighten every iteration
 """
+import os
 import numpy as np
 import cv2
 import scipy.sparse as sp
@@ -72,6 +73,21 @@ def proj_jac(K, Xc):
     J[:, 1, 2] = -fy * y * iz * iz
     return uv, J
 
+
+
+_POOL = None
+
+
+def _frame_pool():
+    """Shared thread pool for per-frame work (MOTIONK_THREADS=1 turns it off)."""
+    global _POOL
+    n = int(os.environ.get('MOTIONK_THREADS', 0) or 0) or min(16, os.cpu_count() or 1)
+    if n <= 1:
+        return None
+    if _POOL is None or _POOL._max_workers != n:
+        from concurrent.futures import ThreadPoolExecutor
+        _POOL = ThreadPoolExecutor(n)
+    return _POOL
 
 class Term:
     """A set of correspondences for one object at one frame.
@@ -420,17 +436,18 @@ class Scene:
         wi = wc / (1 + s2) / T.sigma ** 2
         p = ob.centroid(R, t)
         if 'pose' in need:
-            A = np.zeros((len(Xc), 3, 6))
-            A[:, :, :3] = -skew(Xc - p)
-            A[:, :, 3:] = np.eye(3)
-            J = Ju @ A                                   # (n,2,6)
+            # d uv / d(rot, trans) = Ju @ [-[Xc-p]x | I]; row-wise  Ju_a @ -[d]x = d x Ju_a  (no (n,3,6) temporaries)
+            J = np.empty((len(Xc), 2, 6))
+            J[:, :, :3] = np.cross((Xc - p)[:, None, :], Ju)
+            J[:, :, 3:] = Ju
             if T.kind == 'pt':
-                out['H'] = np.einsum('nai,n,naj->ij', J, wi, J)
-                out['g'] = np.einsum('nai,n,na->i', J, wi, r)
+                Jf = J.reshape(-1, 6); wf = np.repeat(wi, 2)
+                out['H'] = (Jf * wf[:, None]).T @ Jf                 # BLAS instead of a 3-operand einsum
+                out['g'] = Jf.T @ (wf * r.reshape(-1))
             else:
-                Jl = np.einsum('na,nai->ni', T.n, J)
-                out['H'] = np.einsum('ni,n,nj->ij', Jl, wi, Jl)
-                out['g'] = np.einsum('ni,n,n->i', Jl, wi, r)
+                Jl = T.n[:, 0, None] * J[:, 0] + T.n[:, 1, None] * J[:, 1]
+                out['H'] = (Jl * wi[:, None]).T @ Jl
+                out['g'] = Jl.T @ (wi * r)
         if 'glob' in need:
             JX = Ju @ (ob.s * R)                          # (n,2,3) d uv / d X_object
             mm = self.m if m is None else m
@@ -949,27 +966,39 @@ class Scene:
                 data.append((f, Xs, ws, dt_c, dt_e, P, len(vi)))
             Rall, tall = ob.R.copy(), ob.t.copy()
 
+            def frame_terms(item, Rn, tn):
+                # the cost terms of one frame, in a fixed order (summed by the caller in that order)
+                f, Xs, ws, dt_c, dt_e, P, nrim = item
+                K = self.Km(f); out = []
+                for k, (X, w) in enumerate(zip(Xs, ws)):
+                    Xc = ob.s * X @ Rn[f].T + tn[f]
+                    z = np.maximum(Xc[:, 2], 1e-6)
+                    u = K[0, 0] * Xc[:, 0] / z + K[0, 2]; v = K[1, 1] * Xc[:, 1] / z + K[1, 2]
+                    ins = (u > 3) & (u < W - 4) & (v > 3) & (v < H - 4) & (Xc[:, 2] > 1e-6)
+                    dt = dt_c if k == 0 else dt_e
+                    dd = np.full(len(X), trunc)          # a sample pushed off screen costs the maximum
+                    dd[ins] = np.minimum(dt[v[ins].astype(int), u[ins].astype(int)], trunc)
+                    out.append(float((w * dd ** 2).sum()) / max(1, len(X)))
+                    if k == 0 and len(P):
+                        q = np.c_[u[ins], v[ins]]
+                        if len(q) > 5:
+                            d2, _ = cKDTree(q).query(P)
+                            out.append(float((np.minimum(d2, trunc) ** 2).sum()) / len(P))
+                        else:
+                            out.append(trunc ** 2)
+                return out
+
+            pool = _frame_pool()
+
             def cost(x):
                 Rn, tn = self._offset_pose(ob, Rall, tall, x[:3], x[3:])
                 tot = 0.0
-                for f, Xs, ws, dt_c, dt_e, P, nrim in data:
-                    K = self.Km(f)
-                    for k, (X, w) in enumerate(zip(Xs, ws)):
-                        Xc = ob.s * X @ Rn[f].T + tn[f]
-                        z = np.maximum(Xc[:, 2], 1e-6)
-                        u = K[0, 0] * Xc[:, 0] / z + K[0, 2]; v = K[1, 1] * Xc[:, 1] / z + K[1, 2]
-                        ins = (u > 3) & (u < W - 4) & (v > 3) & (v < H - 4) & (Xc[:, 2] > 1e-6)
-                        dt = dt_c if k == 0 else dt_e
-                        dd = np.full(len(X), trunc)          # a sample pushed off screen costs the maximum
-                        dd[ins] = np.minimum(dt[v[ins].astype(int), u[ins].astype(int)], trunc)
-                        tot += float((w * dd ** 2).sum()) / max(1, len(X))
-                        if k == 0 and len(P):
-                            q = np.c_[u[ins], v[ins]]
-                            if len(q) > 5:
-                                d2, _ = cKDTree(q).query(P)
-                                tot += float((np.minimum(d2, trunc) ** 2).sum()) / len(P)
-                            else:
-                                tot += trunc ** 2
+                # frames run in parallel threads (NumPy and the KD-tree release the GIL); the terms are added in the
+                # original sequential order, so the result is bit-identical to the single-thread loop
+                for vals in (pool.map(lambda it: frame_terms(it, Rn, tn), data) if pool else
+                             (frame_terms(it, Rn, tn) for it in data)):
+                    for v_ in vals:
+                        tot += v_
                 # bounded search: slide/spin within the asked range, everything else small
                 sl_ = x[3:] @ long_ax; sp_ = x[:3] @ long_ax
                 orot = np.linalg.norm(x[:3] - sp_ * long_ax); osh = np.linalg.norm(x[3:] - sl_ * long_ax) * ob.s
