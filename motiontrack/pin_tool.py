@@ -283,7 +283,35 @@ def make_handler(session):
             n = int(self.headers.get('Content-Length', '0'))
             return json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
 
+        def _allowed_hosts(self):
+            port = self.server.server_address[1]
+            return {f'127.0.0.1:{port}', f'localhost:{port}'}
+
+        def _check_host(self):
+            host = (self.headers.get('Host') or '').strip().lower()
+            if host not in self._allowed_hosts():
+                self._send_json({'error': f'forbidden host: {host!r}'}, 403)
+                return False
+            return True
+
+        def _check_mutation_headers(self):
+            if not self._check_host():
+                return False
+            port = self.server.server_address[1]
+            allowed_origins = {f'http://127.0.0.1:{port}', f'http://localhost:{port}'}
+            origin = (self.headers.get('Origin') or '').strip().lower()
+            if origin and origin not in allowed_origins:
+                self._send_json({'error': f'forbidden origin: {origin!r}'}, 403)
+                return False
+            ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if ctype != 'application/json':
+                self._send_json({'error': 'Content-Type must be application/json'}, 403)
+                return False
+            return True
+
         def do_GET(self):
+            if not self._check_host():
+                return
             u = urlparse(self.path)
             path = u.path
             qs = parse_qs(u.query)
@@ -317,6 +345,8 @@ def make_handler(session):
                 self._send_json({'error': str(exc)}, 400)
 
         def do_POST(self):
+            if not self._check_mutation_headers():
+                return
             path = urlparse(self.path).path
             try:
                 body = self._read_json()
@@ -338,6 +368,8 @@ def make_handler(session):
                 self._send_json({'error': str(exc)}, 400)
 
         def do_DELETE(self):
+            if not self._check_mutation_headers():
+                return
             u = urlparse(self.path)
             parts = [p for p in u.path.split('/') if p]
             try:

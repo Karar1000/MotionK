@@ -62,11 +62,13 @@ def _make_tiny_shot(tmp_path):
     return cfg_path
 
 
-def _http_json(url, method='GET', body=None):
+def _http_json(url, method='GET', body=None, headers=None):
     data = json.dumps(body).encode('utf-8') if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
-    if data is not None:
+    if data is not None or method in ('POST', 'DELETE'):
         req.add_header('Content-Type', 'application/json')
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     with urllib.request.urlopen(req, timeout=5) as resp:
         return resp.status, json.loads(resp.read().decode('utf-8'))
 
@@ -171,6 +173,40 @@ def test_pin_tool_safety_and_readonly(tmp_path):
             with pytest.raises(urllib.error.HTTPError) as exc:
                 _http_json(f'{base}{path}', method='POST', body=body)
             assert exc.value.code == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_pin_tool_dns_rebinding_and_csrf_guards(tmp_path):
+    """Verify Host header (DNS rebinding), Origin header, and Content-Type guards return 403."""
+    import http.client
+    import pytest
+
+    cfg_path = _make_tiny_shot(tmp_path)
+    srv, _ = create_server(str(cfg_path), host='127.0.0.1', port=0, read_only=False)
+    port = srv.server_address[1]
+    base = f'http://127.0.0.1:{port}'
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        # 1. DNS rebinding: bad Host header -> 403
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        conn.request('GET', '/api/info', headers={'Host': 'evil.example:8765'})
+        assert conn.getresponse().status == 403
+        conn.close()
+
+        # 2. Cross-site POST with evil Origin -> 403
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _http_json(f'{base}/api/save', method='POST', body={}, headers={'Origin': 'http://evil.example'})
+        assert exc.value.code == 403
+
+        # 3. Simple cross-site POST with Content-Type: text/plain -> 403
+        req = urllib.request.Request(f'{base}/api/save', data=b'{}', method='POST')
+        req.add_header('Content-Type', 'text/plain')
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)
+        assert exc.value.code == 403
     finally:
         srv.shutdown()
         srv.server_close()

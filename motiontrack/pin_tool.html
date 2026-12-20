@@ -320,7 +320,10 @@ function renderPinList() {
       }
     };
     div.querySelector('button').onclick = async () => {
-      const res = await fetch(`/api/pins/${encodeURIComponent(state.obj)}/${idx}`, { method: 'DELETE' });
+      const res = await fetch(`/api/pins/${encodeURIComponent(state.obj)}/${idx}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+      });
       const data = await res.json();
       state.info.pins = data.pins;
       renderPinList(); loadFrame(); drawMesh();
