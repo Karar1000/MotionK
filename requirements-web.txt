@@ -1,0 +1,3 @@
+# Optional dependencies for MotionK website capture & analysis (P6 / P7)
+# Tested with Playwright 1.65.2 (Linux) and 1.66.1 (Windows 11 / Chrome Headless Shell 161)
+playwright>=1.65,<1.67

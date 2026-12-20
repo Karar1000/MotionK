@@ -315,6 +315,19 @@ async def _record_page_async(
         # so CSS/WAAPI animations never straddle Chromium's 0.1 ms timer quantization across runs.
         base_ticks = _BEGIN_FRAME_BASE_TICKS_MS
 
+        # Warm-up: some Chromium builds (e.g. 161 on Windows) return hasDamage without screenshotData
+        # for the very first BeginFrame after navigation. Step before t=0 until it produces a picture.
+        prev_png_bytes = None
+        for w in range(10):
+            wr = await cdp.send('HeadlessExperimental.beginFrame', {
+                'frameTimeTicks': base_ticks - (10 - w) * dt_ms,
+                'interval': dt_ms,
+                'screenshot': {'format': 'png'},
+            })
+            if wr.get('screenshotData'):
+                prev_png_bytes = base64.b64decode(wr['screenshotData'])
+                break
+
         try:
             for i in range(int(frame_count)):
                 t_ms = i * dt_ms
@@ -341,12 +354,18 @@ async def _record_page_async(
                     'screenshot': {'format': 'png'},
                 })
                 b64 = res.get('screenshotData')
-                if not b64:
+                if b64:
+                    png_bytes = base64.b64decode(b64)
+                    prev_png_bytes = png_bytes
+                elif not res.get('hasDamage', True) and prev_png_bytes is not None:
+                    # Nothing changed on screen this frame; reuse the previous lossless PNG.
+                    png_bytes = prev_png_bytes
+                else:
                     raise RuntimeError(f'HeadlessExperimental.beginFrame returned no screenshotData at frame {i}')
 
                 frame_path = os.path.join(frames_dir, f'{i:06d}.png')
                 with open(frame_path, 'wb') as img_fh:
-                    img_fh.write(base64.b64decode(b64))
+                    img_fh.write(png_bytes)
 
                 if hints_fh is not None:
                     h = await page.evaluate(_HINTS_JS)
