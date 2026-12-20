@@ -107,7 +107,7 @@
    "register_again": 3,
    "spline_step": 8,
    "spline_rounds": 3,
-   "spline_region": true
+   "spline_region": false
   },
   "lattice": [
    3,

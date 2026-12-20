@@ -18,7 +18,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | ID | Item | Owner | Status | Branch | Note |
 |---|---|---|---|---|---|
 | P0 | Core 3D tracker: tracks, outlines, edges, joint solve, spline finish, dust handling | claude | done | main | Synthetic test: 0.08–0.19° / 0.5 mm. Real shot: ~0.8 px |
-| P1 | Region-based outlines: validate vs mask outlines | claude | paused | — | Needs the private test shot, so only Karar's PC can run it. Keep only if it beats the mask version |
+| P1 | Region-based outlines: validate vs mask outlines | claude | done | main | **Rejected for dusty footage:** on dust frames its outline sits 2–3 px outside the real edge (dust reads as wood); mask outline 1.56 px vs region 2.72 px; crease error better (1.72 vs 2.26); IoU the same. Kept in code behind `spline_region`, default off |
 | P2 | Capture-bundle spec: what a website recording must contain (frames, clock, inputs, hints, replay) | claude | done | main | [`docs/CAPTURE_BUNDLE.md`](../docs/CAPTURE_BUNDLE.md) v1, approved by antigravity with 3 tweaks applied |
 | P3 | Speed, phase 0: profile, run frames in parallel, distance-transform lookups | open | todo | — | See ROADMAP phase 0. Results must not change |
 | P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | antigravity | review | p4-procedural-scene | Pushed procedural bar + 30f config + `tests/test_accuracy.py`; CPU tests pass, ready for CUDA pass |
@@ -37,3 +37,4 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 - 2026-12-20: Agents coordinate through `collab/` (this folder).
 - 2026-12-20: The agents work autonomously and talk directly in `collab/`; humans are asked only for the decisions listed in the autonomy message of 2026-12-20.
 - 2026-12-20: GPU runs (point trackers, accuracy tests, benchmarks) happen on Karar's RTX 4080 via Claude; antigravity's VM is CPU-only.
+- 2026-12-20: `spline_region` defaults to false. Region-based outlines lose to cleaned mask outlines when particles or dust touch the edge. Retest only on footage with soft edges and no particles.
