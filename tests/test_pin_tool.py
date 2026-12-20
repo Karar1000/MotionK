@@ -1,0 +1,142 @@
+"""Tests for the MotionK local web Pin Tool (P8)."""
+import json
+import os
+import sys
+import threading
+import urllib.request
+
+import cv2
+import numpy as np
+import trimesh
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from motiontrack.pin_tool import create_server
+
+
+def _make_tiny_shot(tmp_path):
+    """Create a minimal 3-frame shot config + box mesh + blank frames for fast Pin Tool testing."""
+    W, H = 320, 180
+    Fn = 3
+
+    # Simple watertight box centered at origin
+    tm = trimesh.creation.box(extents=(0.2, 0.3, 0.1))
+    obj_path = tmp_path / 'box.obj'
+    with open(obj_path, 'w', encoding='utf-8') as fh:
+        for x, y, z in tm.vertices:
+            fh.write(f'v {x:.6f} {y:.6f} {z:.6f}\n')
+        for a, b, c in tm.faces:
+            fh.write(f'f {a + 1} {b + 1} {c + 1}\n')
+
+    pid_path = tmp_path / 'part_ids.npy'
+    np.save(pid_path, np.zeros(len(tm.vertices), dtype=np.int32))
+
+    # Stationary GL camera at z = +2.0 looking down -Z; object at origin
+    C = np.repeat(np.eye(4)[None], Fn, 0)
+    C[:, 3, :3] = [0.0, 0.0, 2.0]
+    M_obj = np.repeat(np.eye(4)[None], Fn, 0)
+    npz_path = tmp_path / 'poses.npz'
+    np.savez(npz_path, C=C, box=M_obj)
+
+    for f in range(Fn):
+        img = np.full((H, W, 3), 120, dtype=np.uint8)
+        cv2.imwrite(str(tmp_path / f'f{f:03d}.png'), img)
+
+    cfg = {
+        'frames': [0, Fn - 1],
+        'fps': 24,
+        'footage': {'pattern': str(tmp_path / 'f{f:03d}.png')},
+        'work_size': [W, H],
+        'cache': str(tmp_path / 'cache'),
+        'camera': {'npz': str(npz_path), 'key': 'C', 'tan_half': [0.25, 0.25 * H / W]},
+        'mesh': {'obj': str(obj_path), 'part_ids': str(pid_path)},
+        'objects': [
+            {'name': 'box', 'part': 0, 'init': {'npz': str(npz_path), 'key': 'box'}, 'scale_from_frame': 0}
+        ],
+        'out': {'motion': str(tmp_path / 'motion.json')},
+    }
+    cfg_path = tmp_path / 'shot.json'
+    cfg_path.write_text(json.dumps(cfg, indent=1), encoding='utf-8')
+    return cfg_path
+
+
+def _http_json(url, method='GET', body=None):
+    data = json.dumps(body).encode('utf-8') if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header('Content-Type', 'application/json')
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return resp.status, json.loads(resp.read().decode('utf-8'))
+
+
+def test_pin_tool_http_workflow(tmp_path):
+    """Verify UI serving, info, mesh payload, raycast, frame PNG overlay, pin CRUD, and config save."""
+    cfg_path = _make_tiny_shot(tmp_path)
+    srv, _ = create_server(str(cfg_path), host='127.0.0.1', port=0)
+    port = srv.server_address[1]
+    base = f'http://127.0.0.1:{port}'
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+
+    try:
+        # 1. Serve HTML UI
+        with urllib.request.urlopen(f'{base}/', timeout=5) as resp:
+            assert resp.status == 200
+            html = resp.read().decode('utf-8')
+            assert 'MotionK Pin Tool' in html
+
+        # 2. Info
+        code, info = _http_json(f'{base}/api/info')
+        assert code == 200
+        assert info['frames'] == [0, 1, 2]
+        assert info['objects'] == ['box']
+        assert info['work_size'] == [320, 180]
+
+        # 3. Mesh payload
+        code, mesh = _http_json(f'{base}/api/mesh/box')
+        assert code == 200
+        assert len(mesh['vertices']) == 8
+        assert len(mesh['edges']) > 0
+
+        # 4. Raycast center pixel -> hits front face of box at z = +0.05
+        code, rc = _http_json(f'{base}/api/raycast', method='POST', body={
+            'object': 'box', 'frame': 0, 'uv': [160.0, 90.0],
+        })
+        assert code == 200
+        assert rc['hit'] is True
+        assert abs(rc['X'][2] - 0.05) < 1e-3
+
+        # 5. Add two pins, delete the first, save to config JSON
+        code, r1 = _http_json(f'{base}/api/pins', method='POST', body={
+            'object': 'box', 'frame': 0, 'uv': [160.0, 90.0], 'X': rc['X'], 'sigma': 1.0,
+        })
+        assert code == 200 and len(r1['pins']['box']) == 1
+
+        code, r2 = _http_json(f'{base}/api/pins', method='POST', body={
+            'object': 'box', 'frame': 2, 'uv': [165.0, 92.0], 'X': [0.01, 0.02, 0.05], 'sigma': 1.5,
+        })
+        assert code == 200 and len(r2['pins']['box']) == 2
+
+        code, rdel = _http_json(f'{base}/api/pins/box/0', method='DELETE')
+        assert code == 200 and len(rdel['pins']['box']) == 1
+        assert rdel['pins']['box'][0]['frame'] == 2
+
+        # 6. Frame PNG with overlay renders cleanly
+        with urllib.request.urlopen(f'{base}/api/frame/2?overlay=1&obj=box', timeout=5) as resp:
+            assert resp.status == 200
+            png = resp.read()
+            arr = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+            assert arr is not None and arr.shape == (180, 320, 3)
+
+        # 7. Save pins back to shot config JSON
+        code, rsave = _http_json(f'{base}/api/save', method='POST', body={})
+        assert code == 200
+        saved_cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        assert len(saved_cfg['objects'][0]['pins']) == 1
+        assert saved_cfg['objects'][0]['pins'][0]['frame'] == 2
+        assert saved_cfg['objects'][0]['pins'][0]['uv'] == [165.0, 92.0]
+    finally:
+        srv.shutdown()
+        srv.server_close()

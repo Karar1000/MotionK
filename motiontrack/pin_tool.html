@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MotionK Pin Tool</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a; --text: #e6e9ef;
+    --muted: #939bb0; --accent: #38bdf8; --ok: #34d399; --warn: #f59e0b; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; color: var(--accent); }
+  select, button, label { font-size: 13px; }
+  select, button { background: #222632; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #0284c7; font-weight: 600; }
+  button.primary:hover { background: #0369a1; }
+  .spacer { flex: 1; }
+  .badge { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #222632; color: var(--muted); }
+  main { flex: 1; display: grid; grid-template-columns: 1.5fr 1fr 290px; gap: 10px; padding: 10px; min-height: 0; }
+  .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .pane-head { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
+  .canvas-wrap { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #090b0f; }
+  canvas { max-width: 100%; max-height: 100%; cursor: crosshair; display: block; }
+  .scrubber { padding: 8px 12px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+  .scrubber input[type=range] { flex: 1; }
+  .pin-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .pin-item { background: #1e222c; border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .pin-item:hover { border-color: var(--accent); }
+  .pin-meta { cursor: pointer; flex: 1; }
+  .pin-coords { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; margin-top: 2px; }
+  .hint { padding: 8px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<header>
+  <h1>MotionK Pin Tool</h1>
+  <span id="shotName" class="badge">loading…</span>
+  <label>Object <select id="objSel"></select></label>
+  <label>Mode
+    <select id="modeSel">
+      <option value="two-click">2-click (Frame → Mesh)</option>
+      <option value="raycast">1-click (Raycast on Frame)</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="overlayChk" checked /> Overlay</label>
+  <div class="spacer"></div>
+  <span id="statusBadge" class="badge">idle</span>
+  <button id="saveBtn">Save Pins</button>
+  <button id="resolveBtn" class="primary">Re-solve</button>
+</header>
+
+<main>
+  <section class="pane">
+    <div class="pane-head">
+      <span>Video Frame — click to pick target (u, v)</span>
+      <span id="pendingUv">uv: —</span>
+    </div>
+    <div class="canvas-wrap"><canvas id="frameCanvas"></canvas></div>
+    <div class="scrubber">
+      <button id="prevBtn">◀</button>
+      <input id="frameSlider" type="range" min="0" max="0" value="0" />
+      <button id="nextBtn">▶</button>
+      <span id="frameLabel" style="min-width:68px;text-align:right;font-family:monospace">f 0</span>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head">
+      <span>3D Mesh — drag to orbit, click vertex to pick X</span>
+      <span id="pendingX">X: —</span>
+    </div>
+    <div class="canvas-wrap"><canvas id="meshCanvas" width="520" height="520"></canvas></div>
+    <div class="hint">Tip: drag to orbit, scroll to zoom. Click a vertex after picking (u, v) to create a pin.</div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head">
+      <span>Pins</span>
+      <span id="pinCount">0</span>
+    </div>
+    <div id="pinList" class="pin-list"></div>
+    <div class="hint" id="msgBar">Ready.</div>
+  </section>
+</main>
+
+<script>
+const state = {
+  info: null,
+  frameIdx: 0,
+  obj: null,
+  mesh: null,
+  pendingUv: null,
+  pendingX: null,
+  yaw: 0.4,
+  pitch: 0.25,
+  zoom: 1.0,
+  dragging: false,
+  dragMoved: false,
+  lastMouse: [0, 0],
+  projectedVerts: [],
+};
+
+const frameCanvas = document.getElementById('frameCanvas');
+const fctx = frameCanvas.getContext('2d');
+const meshCanvas = document.getElementById('meshCanvas');
+const mctx = meshCanvas.getContext('2d');
+const frameImg = new Image();
+
+function setMsg(t) { document.getElementById('msgBar').textContent = t; }
+function currentFrame() { return state.info.frames[state.frameIdx]; }
+
+async function loadInfo() {
+  const res = await fetch('/api/info');
+  state.info = await res.json();
+  document.getElementById('shotName').textContent = state.info.config;
+  const sel = document.getElementById('objSel');
+  sel.innerHTML = '';
+  for (const name of state.info.objects) {
+    const opt = document.createElement('option');
+    opt.value = name; opt.textContent = name;
+    sel.appendChild(opt);
+  }
+  state.obj = state.info.objects[0];
+  const slider = document.getElementById('frameSlider');
+  slider.min = 0; slider.max = Math.max(0, state.info.frames.length - 1); slider.value = 0;
+  frameCanvas.width = state.info.work_size[0];
+  frameCanvas.height = state.info.work_size[1];
+  await loadMesh(state.obj);
+  loadFrame();
+  renderPinList();
+}
+
+async function loadMesh(obj) {
+  const res = await fetch('/api/mesh/' + encodeURIComponent(obj));
+  state.mesh = await res.json();
+  drawMesh();
+}
+
+function loadFrame() {
+  const f = currentFrame();
+  const ov = document.getElementById('overlayChk').checked ? 1 : 0;
+  document.getElementById('frameLabel').textContent = 'f ' + f;
+  frameImg.onload = () => drawFrame();
+  frameImg.src = `/api/frame/${f}?overlay=${ov}&obj=${encodeURIComponent(state.obj)}&_=${Date.now()}`;
+}
+
+function drawFrame() {
+  fctx.clearRect(0, 0, frameCanvas.width, frameCanvas.height);
+  fctx.drawImage(frameImg, 0, 0, frameCanvas.width, frameCanvas.height);
+  if (state.pendingUv) {
+    const [u, v] = state.pendingUv;
+    fctx.strokeStyle = '#38bdf8';
+    fctx.lineWidth = 2;
+    fctx.beginPath();
+    fctx.moveTo(u - 10, v); fctx.lineTo(u + 10, v);
+    fctx.moveTo(u, v - 10); fctx.lineTo(u, v + 10);
+    fctx.stroke();
+  }
+}
+
+function drawMesh() {
+  const m = state.mesh;
+  if (!m) return;
+  const W = meshCanvas.width, H = meshCanvas.height;
+  mctx.fillStyle = '#090b0f';
+  mctx.fillRect(0, 0, W, H);
+  const [cx, cy, cz] = m.center;
+  const scale = (Math.min(W, H) * 0.42 * state.zoom) / m.radius;
+  const cyaw = Math.cos(state.yaw), syaw = Math.sin(state.yaw);
+  const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+
+  const proj = new Array(m.vertices.length);
+  for (let i = 0; i < m.vertices.length; i++) {
+    const vx = m.vertices[i][0] - cx;
+    const vy = m.vertices[i][1] - cy;
+    const vz = m.vertices[i][2] - cz;
+    const x1 = cyaw * vx + syaw * vz;
+    const z1 = -syaw * vx + cyaw * vz;
+    const y2 = cp * vy - sp * z1;
+    const z2 = sp * vy + cp * z1;
+    proj[i] = [W * 0.5 + x1 * scale, H * 0.5 - y2 * scale, z2];
+  }
+  state.projectedVerts = proj;
+
+  mctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+  mctx.lineWidth = 1;
+  mctx.beginPath();
+  for (const [a, b] of m.edges) {
+    mctx.moveTo(proj[a][0], proj[a][1]);
+    mctx.lineTo(proj[b][0], proj[b][1]);
+  }
+  mctx.stroke();
+
+  // Draw existing pins on mesh
+  const pins = (state.info.pins[state.obj] || []);
+  for (const pn of pins) {
+    const [vx, vy, vz] = [pn.X[0] - cx, pn.X[1] - cy, pn.X[2] - cz];
+    const x1 = cyaw * vx + syaw * vz, z1 = -syaw * vx + cyaw * vz;
+    const y2 = cp * vy - sp * z1;
+    const px = W * 0.5 + x1 * scale, py = H * 0.5 - y2 * scale;
+    mctx.fillStyle = pn.frame === currentFrame() ? '#34d399' : '#f59e0b';
+    mctx.beginPath(); mctx.arc(px, py, 4, 0, Math.PI * 2); mctx.fill();
+  }
+}
+
+async function commitPin(uv, X) {
+  const res = await fetch('/api/pins', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ object: state.obj, frame: currentFrame(), uv, X, sigma: 1.0 }),
+  });
+  const data = await res.json();
+  if (data.error) { setMsg('Error: ' + data.error); return; }
+  state.info.pins = data.pins;
+  state.pendingUv = null; state.pendingX = null;
+  document.getElementById('pendingUv').textContent = 'uv: —';
+  document.getElementById('pendingX').textContent = 'X: —';
+  setMsg(`Added pin on frame ${currentFrame()}`);
+  renderPinList();
+  loadFrame();
+  drawMesh();
+}
+
+frameCanvas.addEventListener('click', async (ev) => {
+  const rect = frameCanvas.getBoundingClientRect();
+  const u = (ev.clientX - rect.left) * (frameCanvas.width / rect.width);
+  const v = (ev.clientY - rect.top) * (frameCanvas.height / rect.height);
+  const mode = document.getElementById('modeSel').value;
+  if (mode === 'raycast') {
+    const res = await fetch('/api/raycast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ object: state.obj, frame: currentFrame(), uv: [u, v] }),
+    });
+    const data = await res.json();
+    if (!data.hit) { setMsg('Raycast missed mesh — try 2-click mode.'); return; }
+    await commitPin([u, v], data.X);
+  } else {
+    state.pendingUv = [u, v];
+    document.getElementById('pendingUv').textContent = `uv: (${u.toFixed(1)}, ${v.toFixed(1)})`;
+    drawFrame();
+    setMsg('Now click a vertex on the 3D mesh to complete the pin.');
+  }
+});
+
+meshCanvas.addEventListener('mousedown', (ev) => {
+  state.dragging = true; state.dragMoved = false; state.lastMouse = [ev.clientX, ev.clientY];
+});
+window.addEventListener('mouseup', () => { state.dragging = false; });
+window.addEventListener('mousemove', (ev) => {
+  if (!state.dragging) return;
+  const dx = ev.clientX - state.lastMouse[0], dy = ev.clientY - state.lastMouse[1];
+  if (Math.hypot(dx, dy) > 2) state.dragMoved = true;
+  state.lastMouse = [ev.clientX, ev.clientY];
+  state.yaw += dx * 0.01;
+  state.pitch = Math.max(-1.4, Math.min(1.4, state.pitch + dy * 0.01));
+  drawMesh();
+});
+meshCanvas.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  state.zoom = Math.max(0.3, Math.min(4.0, state.zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
+  drawMesh();
+}, { passive: false });
+
+meshCanvas.addEventListener('click', async (ev) => {
+  if (state.dragMoved || !state.mesh) return;
+  const rect = meshCanvas.getBoundingClientRect();
+  const mx = (ev.clientX - rect.left) * (meshCanvas.width / rect.width);
+  const my = (ev.clientY - rect.top) * (meshCanvas.height / rect.height);
+  let best = -1, bestD = 1e9;
+  for (let i = 0; i < state.projectedVerts.length; i++) {
+    const [px, py] = state.projectedVerts[i];
+    const d = Math.hypot(px - mx, py - my);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (best < 0 || bestD > 20) { setMsg('Click closer to a mesh vertex.'); return; }
+  const X = state.mesh.vertices[best];
+  state.pendingX = X;
+  document.getElementById('pendingX').textContent = `X: (${X.map(v => v.toFixed(3)).join(', ')})`;
+  if (state.pendingUv) {
+    await commitPin(state.pendingUv, X);
+  } else {
+    setMsg('Mesh vertex picked — now click the matching point on the frame.');
+  }
+});
+
+function renderPinList() {
+  const list = document.getElementById('pinList');
+  list.innerHTML = '';
+  const pins = state.info.pins[state.obj] || [];
+  document.getElementById('pinCount').textContent = String(pins.length);
+  pins.forEach((pn, idx) => {
+    const div = document.createElement('div');
+    div.className = 'pin-item';
+    div.innerHTML = `
+      <div class="pin-meta">
+        <div><strong>#${idx}</strong> · frame ${pn.frame}</div>
+        <div class="pin-coords">uv [${pn.uv.map(v => v.toFixed(1)).join(', ')}]</div>
+        <div class="pin-coords">X [${pn.X.map(v => v.toFixed(3)).join(', ')}]</div>
+      </div>
+      <button data-idx="${idx}">✕</button>
+    `;
+    div.querySelector('.pin-meta').onclick = () => {
+      const fi = state.info.frames.indexOf(pn.frame);
+      if (fi >= 0) {
+        state.frameIdx = fi;
+        document.getElementById('frameSlider').value = fi;
+        loadFrame();
+      }
+    };
+    div.querySelector('button').onclick = async () => {
+      const res = await fetch(`/api/pins/${encodeURIComponent(state.obj)}/${idx}`, { method: 'DELETE' });
+      const data = await res.json();
+      state.info.pins = data.pins;
+      renderPinList(); loadFrame(); drawMesh();
+    };
+    list.appendChild(div);
+  });
+}
+
+document.getElementById('frameSlider').oninput = (ev) => { state.frameIdx = Number(ev.target.value); loadFrame(); drawMesh(); };
+document.getElementById('prevBtn').onclick = () => { if (state.frameIdx > 0) { state.frameIdx--; document.getElementById('frameSlider').value = state.frameIdx; loadFrame(); drawMesh(); } };
+document.getElementById('nextBtn').onclick = () => { if (state.frameIdx < state.info.frames.length - 1) { state.frameIdx++; document.getElementById('frameSlider').value = state.frameIdx; loadFrame(); drawMesh(); } };
+document.getElementById('overlayChk').onchange = () => loadFrame();
+document.getElementById('objSel').onchange = async (ev) => { state.obj = ev.target.value; await loadMesh(state.obj); loadFrame(); renderPinList(); };
+
+document.getElementById('saveBtn').onclick = async () => {
+  const res = await fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await res.json();
+  setMsg(data.error ? 'Save failed: ' + data.error : 'Saved pins to ' + data.saved);
+};
+
+document.getElementById('resolveBtn').onclick = async () => {
+  const res = await fetch('/api/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await res.json();
+  setMsg('Re-solve started…');
+  const poll = setInterval(async () => {
+    const sr = await fetch('/api/status');
+    const st = await sr.json();
+    document.getElementById('statusBadge').textContent = st.state;
+    if (st.state !== 'running') {
+      clearInterval(poll);
+      setMsg(st.message || st.state);
+      loadFrame();
+    }
+  }, 1500);
+};
+
+loadInfo();
+</script>
+</body>
+</html>
