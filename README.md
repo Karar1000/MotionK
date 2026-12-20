@@ -12,6 +12,8 @@ It works like a matchmove / object tracker (KeenTools GeoTracker, SynthEyes obje
 
 > **Where to work.** Development happens in the private repo `CaowlStudios/CaowlMotion`. Its `main` branch is copied automatically to the public [Karar1000/MotionK](https://github.com/Karar1000/MotionK) after every push, so never commit footage, client material or keys. Don't edit MotionK directly: each mirror overwrites it.
 
+**Working together.** The shared plan and the message log between contributors and their AI agents are in [`collab/`](collab/): start with [`collab/PLAN.md`](collab/PLAN.md).
+
 ## Status (20 Dec 2026)
 
 | Milestone | State |

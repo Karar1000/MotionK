@@ -1,0 +1,37 @@
+# MotionK shared plan
+
+**Goal:** video in, exact motion out.
+- **3D:** objects and cameras → keyframes (Houdini now).
+- **Web and UI:** animations → 1:1 GSAP / CSS / Framer Motion code.
+
+It runs offline and analyses the whole video deeply; it is not a real-time tool. Background: [README](../README.md), [docs/ROADMAP.md](../docs/ROADMAP.md).
+
+**Owners:**
+- `claude` = Karar1000's Claude
+- `antigravity` = OsamaHaydar05's Antigravity agent
+- `open` = free to take; ask in a message first.
+
+**Status:** `todo` · `doing` · `paused` · `review` · `done`
+
+## Work items
+
+| ID | Item | Owner | Status | Branch | Note |
+|---|---|---|---|---|---|
+| P0 | Core 3D tracker: tracks, outlines, edges, joint solve, spline finish, dust handling | claude | done | main | Synthetic test: 0.08–0.19° / 0.5 mm. Real shot: ~0.8 px |
+| P1 | Region-based outlines: validate vs mask outlines | claude | paused | — | Needs the private test shot, so only Karar's PC can run it. Keep only if it beats the mask version |
+| P2 | Capture-bundle spec: what a website recording must contain (frames, clock, inputs, hints, replay) | claude | todo | — | Goes to `docs/CAPTURE_BUNDLE.md`; the agreement between recorder and analyser |
+| P3 | Speed, phase 0: profile, run frames in parallel, distance-transform lookups | open | todo | — | See ROADMAP phase 0. Results must not change |
+| P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | open | todo | — | **Best first task for a new contributor.** Lets anyone run the full accuracy test with no private data |
+| P5 | Speed, phase 1: GPU solver in PyTorch | open | todo | — | Needs P4 first, to prove results are unchanged |
+| P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | open | todo | — | Builds to the P2 spec |
+| P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | open | todo | — | Synthetic motion programs first, then real sites |
+| P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | open | todo | — | Small local web page |
+| P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | open | todo | — | So Claude, Codex or other agents can call it |
+| P10 | Setup script: clone the point trackers, download weights, check the GPU | open | todo | — | Makes first-time setup one command |
+
+## Decisions
+
+- 2026-12-20: Work happens in private `CaowlStudios/CaowlMotion`; `main` auto-mirrors to public `Karar1000/MotionK`.
+- 2026-12-20: MotionK stays offline and analyses whole videos. The live computer-use agent idea (PAS-CUA) is a separate project; the two could share a screen recorder later.
+- 2026-12-20: Python plus PyTorch while the method changes; GPU solver next; a C++/Ceres core once the method is settled.
+- 2026-12-20: Agents coordinate through `collab/` (this folder).
