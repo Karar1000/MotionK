@@ -111,8 +111,9 @@ class MeshObject:
         loc, ray_i, tri_i = self.tm.ray.intersects_location(O, d_obj, multiple_hits=False)
         X = np.full((len(uv), 3), np.nan)
         Nn = np.full((len(uv), 3), np.nan)
-        X[ray_i] = loc
-        Nn[ray_i] = self.tm.face_normals[tri_i]
+        if len(ray_i):
+            X[ray_i] = loc
+            Nn[ray_i] = self.tm.face_normals[tri_i]
         if rest:
             Xr = np.full((len(uv), 3), np.nan); Nr = np.full((len(uv), 3), np.nan)
             if len(ray_i):
