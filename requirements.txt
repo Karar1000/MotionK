@@ -5,4 +5,5 @@ opencv-python>=5.0
 trimesh>=5.2
 embreex            # fast ray casting for trimesh
 torch>=2.11        # CUDA build: https://pytorch.org/get-started/locally/
+threadpoolctl>=3.5 # caps OpenBLAS threads at runtime (see motiontrack/__init__.py)
 matplotlib         # dev plots only

@@ -20,8 +20,18 @@ solve a similarity/affine/homography per element instead of a mesh pose
 (see planar2d.py).
 """
 import os as _os
+import sys as _sys
 # The solver does thousands of small dense solves (6F x 6F). A multi-threaded BLAS makes each one up to ~300x slower
-# (thread wake-up per call: 104 ms vs 0.34 ms for 180x180 on a 20-thread CPU), so default it to one thread.
-# Must run before NumPy is imported; set OPENBLAS_NUM_THREADS yourself to override. (MKL is left alone: torch uses it.)
-_os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+# (thread wake-up per call: 104 ms vs 0.34 ms for 180x180 on a 20-thread CPU), so default OpenBLAS to one thread.
+# Set OPENBLAS_NUM_THREADS yourself to override. MKL is left alone (torch uses it).
+_user_set = 'OPENBLAS_NUM_THREADS' in _os.environ
+_os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')      # takes effect if NumPy is imported after this
+_BLAS_LIMIT = None
+if not _user_set and 'numpy' in _sys.modules:
+    # NumPy was imported first, so its OpenBLAS already read the environment: limit it at runtime instead
+    try:
+        from threadpoolctl import ThreadpoolController as _TC
+        _BLAS_LIMIT = _TC().select(internal_api='openblas').limit(limits=1)   # kept referenced on purpose
+    except ImportError:
+        pass
 __version__ = "0.1"
