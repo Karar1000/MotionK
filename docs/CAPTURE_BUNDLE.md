@@ -45,8 +45,10 @@ my_capture/
 
 **Capture on a frozen, stepped clock, not in real time.** The page's time advances exactly 1/fps between frames, and every animation system must see the same time: CSS, Web Animations, `requestAnimationFrame`, the GSAP ticker, video. A real-time recording drops frames and has uneven gaps, and that alone breaks timing and easing measurements.
 
-- **In Chrome**, step frames with the DevTools Protocol's frame control in headless mode (`HeadlessExperimental.beginFrame` with deterministic mode), or with virtual time (`Emulation.setVirtualTimePolicy`).
-- **Record `document.timeline.currentTime` for every frame** in `hints.jsonl`. It proves the clock really stepped.
+- **In Chrome**, step frames with the DevTools Protocol's frame control in headless mode (`HeadlessExperimental.beginFrame`), or with virtual time (`Emulation.setVirtualTimePolicy`).
+  - `beginFrame` needs Chromium launched with `--enable-begin-frame-control --run-all-compositor-stages-before-draw --disable-new-content-rendering-timeout`.
+  - These flags are only a suggestion. The recorder may use any method that passes the tests below, because the tests are the contract.
+- **Record the raw `document.timeline.currentTime` for every frame** as `timeline_ms` in `hints.jsonl`. It proves the clock really stepped. The timeline starts at navigation, so frame 0 is usually above 0 after warmup. Check differences from frame 0, not absolute values.
 - **Real-time capture is allowed only as a fallback.** Set `clock.mode: "realtime"`, give `frame_times_ms` as a list of measured times, and expect lower accuracy.
 
 **Make the page deterministic.** Freeze `Date.now()` / `performance.now()` to the frame clock and seed `Math.random`, using a script injected before page load. Wait for fonts and network idle before frame 0. Record network responses (HAR) so a replay serves exactly the same assets.
@@ -71,7 +73,7 @@ One event per line. Coordinates are in CSS px, and `frame` is the frame *after w
 Page data for one frame per line. The analyser uses it to find and separate layers, and as a cross-check. **Hints are never the measurement:** canvas, WebGL, video and pseudo-elements don't appear in them.
 
 ```json
-{"frame": 0, "timeline_ms": 0.0, "scroll": [0, 0],
+{"frame": 0, "timeline_ms": 1834.2, "scroll": [0, 0],
  "elements": [{"id": "main>section:nth-of-type(2)>h1", "tag": "h1", "text": "Hello",
                "rect": [120, 300, 640, 96], "transform": "matrix(1, 0, 0, 1, 0, 40)",
                "opacity": 0.35, "clip_path": "inset(0 0 40% 0)", "filter": "none"}]}
@@ -92,14 +94,17 @@ Everything the analyser needs to run the page again under the same conditions. I
  "override": null}
 ```
 
-`override` is an HTML file or a script that the analyser fills in, to swap our generated animation code into the same harness.
+`override` is filled in by the analyser to swap our generated animation code into the same harness. It is either `null`, meaning replay the original page, or one of:
+
+- `{"kind": "script", "path": "generated.js"}`: load the original page, disable its own animations, then inject this script.
+- `{"kind": "html", "path": "generated.html"}`: replace the document with this file.
 
 ## Tests a recorder must pass
 
 1. **Deterministic.** Recording the same page twice with the same inputs gives identical frames (zero pixel difference).
 2. **Known motion.** A synthetic test page with a known GSAP timeline must give, per frame:
    - element positions in `hints.jsonl` within 0.01 px of the true values;
-   - `timeline_ms` exactly n × 1000/fps.
+   - `timeline_ms[n] − timeline_ms[0]` within ±0.05 ms of n × 1000/fps. The tolerance is ±0.1 ms when the page isn't `crossOriginIsolated`, because Chromium then coarsens the timer.
 3. **Smooth-scroll site.** A Lenis smooth-scroll page must scroll when driven by `wheel` events.
 
 ## Video-only captures
