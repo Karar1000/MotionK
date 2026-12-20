@@ -24,7 +24,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P4 | Procedural test scene: generated mesh + synthetic shot, plus `tests/` with pass thresholds | antigravity | review | p4-procedural-scene | Procedural bar + 30f config (`spline_region: false`) + `tests/test_accuracy.py`; awaiting CUDA pass results |
 | P5 | Speed, phase 1: GPU solver in PyTorch | open | todo | — | Needs P4 first, to prove results are unchanged |
 | P6 | Website recorder: frozen-clock browser capture, wheel/pointer inputs, element boxes, replay script | antigravity | review | p6-website-recorder | Async Playwright + CDP `beginFrame` recorder & replay; all 4 P2 contract tests pass in 6.8s |
-| P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | open | todo | — | Synthetic motion programs first, then real sites |
+| P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | antigravity | doing | p7-website-analyser | Building v1 on top of P6: layer measurement, easing/bezier fit, CSS+GSAP emit, re-render check loop |
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | open | todo | — | Small local web page |
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | open | todo | — | So Claude, Codex or other agents can call it |
 | P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | done | main | `scripts/setup.py` + tests merged to `main` after RTX 4080 check & 4 review fixes |
