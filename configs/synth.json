@@ -1,0 +1,4 @@
+{
+ "synth": {"from": "beat3.json", "out_dir": "../cache/synth", "seed": 1,
+           "amp_rot_deg": [6, 6, 9], "amp_pos_m": [0.01, 0.01, 0.04]}
+}

@@ -1,0 +1,118 @@
+{
+ "frames": [
+  138,
+  216
+ ],
+ "fps": 24,
+ "footage": {
+  "pattern": "../../../reference/arc_read/b3_frames/f{f:03d}.jpg"
+ },
+ "work_size": [
+  1920,
+  1080
+ ],
+ "cache": "../cache/b3",
+ "camera": {
+  "npz": "../seed/b3_motion.npz",
+  "key": "C",
+  "tan_half": [
+   0.18,
+   0.10125
+  ]
+ },
+ "mesh": {
+  "obj": "../seed/parts_rest_f175.obj",
+  "part_ids": "../seed/parts_rest_f175_part.npy"
+ },
+ "key": {
+  "type": "backdrop",
+  "coarse": 10.0,
+  "open_px": 5,
+  "min_area": 3000
+ },
+ "objects": [
+  {
+   "name": "pose_l",
+   "part": 1,
+   "init": {
+    "npz": "../seed/b3_motion.npz",
+    "key": "L"
+   },
+   "scale_from_frame": 175,
+   "anchor": 216
+  },
+  {
+   "name": "pose_r",
+   "part": 0,
+   "init": {
+    "npz": "../seed/b3_motion.npz",
+    "key": "R"
+   },
+   "scale_from_frame": 175,
+   "anchor": 216
+  }
+ ],
+ "out": {
+  "motion": "../out/b3_motion.json",
+  "review_dir": "../out/b3_review",
+  "video": "../../../review/beat3_tracker_overlay.mp4",
+  "review_size": [
+   960,
+   540
+  ],
+  "check_frames": [
+   138,
+   150,
+   165,
+   180,
+   195,
+   205,
+   216
+  ],
+  "corrected_mesh_dir": "../out/b3_corrected_mesh"
+ },
+ "export": {
+  "houdini": {
+   "path": "../out/b3_keys.json",
+   "pivots": "../seed/pose_params.json"
+  }
+ },
+ "trackers": [
+  {
+   "type": "consensus",
+   "query_frames": [
+    138,
+    148,
+    158,
+    168,
+    178,
+    188,
+    198,
+    208,
+    216
+   ],
+   "grid_step": 6,
+   "tol": 1.5,
+   "strict": true
+  }
+ ],
+ "solve": {
+  "edges": true,
+  "shape": true,
+  "focal": false,
+  "schedule": {
+   "joint": 7,
+   "sequential": false,
+   "reseq_at": 2,
+   "register_again": 3,
+   "spline_step": 8,
+   "spline_rounds": 3,
+   "spline_region": true
+  },
+  "lattice": [
+   3,
+   12,
+   2
+  ]
+ }
+}
