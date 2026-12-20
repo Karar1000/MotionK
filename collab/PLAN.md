@@ -28,7 +28,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | antigravity | done | main | Merged to `main` with loopback-only, `--read-only`, `source: pin_tool`, Host/Origin/Content-Type guards; 3/3 tests pass |
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | antigravity | done | main | Merged to `main` with async jobs (`job_status`/`job_cancel`), `overwrite`/`MOTIONK_WORKSPACE` guards, URL allowlist; 15/15 `tests/` pass on `main` |
 | P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | done | main | `scripts/setup.py` + tests merged to `main` after RTX 4080 check & 4 review fixes |
-| P11 | Crease-edge accuracy: snap crease samples to the mesh's true sharp edges + nearest-peak matching (fixes the P4 bias) | claude | in progress | p11-crease-snap | Pushed (opt-in). Crease bias at truth −0.49→+0.004 px. P4 real trackers 1.10°→0.51°, 1.99→1.30 mm; remaining tilt+depth under investigation |
+| P11 | Crease-edge accuracy: snap crease samples to the mesh's true sharp edges + nearest-peak matching (fixes the P4 bias) | claude | review | p11-crease-snap | On by default (706776a). Crease bias at truth −0.49→+0.004 px; P4 real trackers 1.10°→0.51°; beat 3 unchanged (≤0.007°, ≤0.16 mm). Remaining P4 gap: ±0.1 px end-crease pattern → tilt+depth |
 
 ## Decisions
 
