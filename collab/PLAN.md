@@ -27,7 +27,7 @@ It runs offline and analyses the whole video deeply; it is not a real-time tool.
 | P7 | Website analyser: layers, per-property measurements, curve fit, GSAP/CSS output, re-render check loop | open | todo | — | Synthetic motion programs first, then real sites |
 | P8 | Pin tool: click a frame point and a mesh point, scrub, re-solve | open | todo | — | Small local web page |
 | P9 | MotionK as an MCP tool, e.g. `track_clip`, `export_gsap` | open | todo | — | So Claude, Codex or other agents can call it |
-| P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | todo | — | Makes first-time setup one command |
+| P10 | Setup script: clone the point trackers, download weights, check the GPU | antigravity | review | p10-setup-script | Pushed `scripts/setup.py` + unit tests; ready for CUDA machine check |
 
 ## Decisions
 
