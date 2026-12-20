@@ -137,7 +137,7 @@ class Scene:
     def __init__(self, objs, K0, gray=None, focal=False, log=print,
                  sig_rot=0.003, sig_pos=0.0005, sig_normal=0.004, sig_focal=0.25,
                  lattice_sig_smooth=0.002, lattice_sig_mag=0.006,
-                 w_sil=1.0, w_edge=0.5, max_tracks_global=3000, seed=0, refine_outline=0.0):
+                 w_sil=1.0, w_edge=0.5, max_tracks_global=3000, seed=0, refine_outline=0.0, edge_pick='strongest', edge_snap=False):
         self.objs = objs
         self.K0 = np.asarray(K0, float)
         self.m = 1.0
@@ -151,6 +151,8 @@ class Scene:
         self.sig_track, self.sig_sil, self.sig_edge = 1.5, 1.5, 1.5
         self.gate = 30.0
         self.edge_search = 6.0
+        self.edge_pick = edge_pick       # 'strongest' (old) or 'nearest' (multi-hypothesis, see match_edges)
+        self.edge_snap = edge_snap       # snap crease samples onto the mesh's true sharp edges
         self.max_tracks_global = max_tracks_global
         self.rng = np.random.default_rng(seed)
         self.history = []
@@ -352,7 +354,7 @@ class Scene:
             return
         W, H = ob.W_img, ob.H_img
         for f in (range(ob.F) if frames is None else frames):
-            Xr, d2 = crease_samples(ob.mesh, self.Km(f), rvec_of(ob.R[f]), ob.t[f], W, H)
+            Xr, d2 = crease_samples(ob.mesh, self.Km(f), rvec_of(ob.R[f]), ob.t[f], W, H, snap=self.edge_snap)
             if len(Xr) < 5:
                 ob.edge[f] = None
                 continue
@@ -364,7 +366,7 @@ class Scene:
             Xc = ob.s * Xd @ ob.R[f].T + ob.t[f]
             uv, _ = proj_jac(self.Km(f), Xc)
             gx, gy = image_gradients(self.gray[f])
-            c, ok = match_edges(uv, d2, gx, gy, search=self.edge_search, min_mag=4.0)
+            c, ok = match_edges(uv, d2, gx, gy, search=self.edge_search, min_mag=4.0, pick=self.edge_pick)
             if ok.sum() < 5:
                 ob.edge[f] = None
                 continue
