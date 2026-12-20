@@ -42,14 +42,18 @@ def score_bundles(ref_dir, test_dir, target_ids=None):
         frame_maes.append(float(d.mean()))
         frame_max_diffs.append(float(d.max()))
 
-    # Compare hints.jsonl rects for animated elements
+    # Compare hints.jsonl rects, opacity, and active timing per element over time
+    fps = float(manifest['clock']['fps'])
+    dt_ms = 1000.0 / fps
     rect_errs = []
+    opacity_errs = []
+    per_el_acc = {}
     ref_hints_p = os.path.join(ref_dir, 'hints.jsonl')
     tst_hints_p = os.path.join(test_dir, 'hints.jsonl')
     if os.path.isfile(ref_hints_p) and os.path.isfile(tst_hints_p):
         ref_rows = [json.loads(l) for l in Path(ref_hints_p).read_text(encoding='utf-8').splitlines() if l.strip()]
         tst_rows = [json.loads(l) for l in Path(tst_hints_p).read_text(encoding='utf-8').splitlines() if l.strip()]
-        for ra, rb in zip(ref_rows, tst_rows):
+        for fi, (ra, rb) in enumerate(zip(ref_rows, tst_rows)):
             by_id_b = {e['id']: e for e in rb.get('elements', ())}
             for ea in ra.get('elements', ()):
                 eid = ea['id']
@@ -60,7 +64,39 @@ def score_bundles(ref_dir, test_dir, target_ids=None):
                     continue
                 da = np.asarray(ea['rect'], dtype=np.float64)
                 db = np.asarray(eb['rect'], dtype=np.float64)
-                rect_errs.append(float(np.max(np.abs(da - db))))
+                rerr = float(np.max(np.abs(da - db)))
+                oerr = abs(float(ea.get('opacity', 1.0)) - float(eb.get('opacity', 1.0)))
+                rect_errs.append(rerr)
+                opacity_errs.append(oerr)
+                acc = per_el_acc.setdefault(eid, {
+                    'rect_errs': [], 'opacity_errs': [], 'ref_rects': [], 'tst_rects': [], 'frames': [],
+                })
+                acc['rect_errs'].append(rerr)
+                acc['opacity_errs'].append(oerr)
+                acc['ref_rects'].append(da)
+                acc['tst_rects'].append(db)
+                acc['frames'].append(fi)
+
+    def _first_motion_ms(rects, frames):
+        if len(rects) < 2:
+            return 0.0
+        base = rects[0]
+        for r, f in zip(rects[1:], frames[1:]):
+            if float(np.max(np.abs(r - base))) > 0.25:
+                return f * dt_ms
+        return 0.0
+
+    per_element = {}
+    for eid, acc in per_el_acc.items():
+        t_ref = _first_motion_ms(acc['ref_rects'], acc['frames'])
+        t_tst = _first_motion_ms(acc['tst_rects'], acc['frames'])
+        per_element[eid] = {
+            'frames_matched': len(acc['frames']),
+            'rect_err_median_px': float(np.median(acc['rect_errs'])),
+            'rect_err_max_px': float(np.max(acc['rect_errs'])),
+            'opacity_err_max': float(np.max(acc['opacity_errs'])),
+            'timing_err_ms': float(abs(t_ref - t_tst)),
+        }
 
     return {
         'pixel_mae_mean': float(np.mean(frame_maes)) if frame_maes else 0.0,
@@ -68,6 +104,8 @@ def score_bundles(ref_dir, test_dir, target_ids=None):
         'pixel_max_diff': float(np.max(frame_max_diffs)) if frame_max_diffs else 0.0,
         'rect_err_median_px': float(np.median(rect_errs)) if rect_errs else 0.0,
         'rect_err_max_px': float(np.max(rect_errs)) if rect_errs else 0.0,
+        'opacity_err_max': float(np.max(opacity_errs)) if opacity_errs else 0.0,
+        'per_element': per_element,
     }
 
 

@@ -82,6 +82,10 @@ def test_analyse_single_element_roundtrip(tmp_path):
     assert score is not None
     assert score['rect_err_max_px'] < 0.5, f'Re-render rect max err too high: {score}'
     assert score['pixel_mae_mean'] < 1.0, f'Re-render pixel MAE too high: {score}'
+    el_score = score['per_element']['#card']
+    assert el_score['rect_err_max_px'] < 0.5
+    assert el_score['opacity_err_max'] < 0.02
+    assert el_score['timing_err_ms'] <= 20.0
 
 
 def test_analyse_staggered_cards(tmp_path):
