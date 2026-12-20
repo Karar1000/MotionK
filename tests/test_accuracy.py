@@ -113,10 +113,18 @@ def _ensure_run_json(cfg, out_dir):
 
 
 def test_gt_minimum_unbiased():
-    """Verify outline and crease signed offsets at the GT pose are each within ±0.1 px (via dev/cost_at_gt.py)."""
-    cost_script = os.path.join(ROOT, 'dev', 'cost_at_gt.py')
-    if not os.path.isfile(cost_script):
-        pytest.skip('dev/cost_at_gt.py not present on this branch (lands with P11)')
+    """Verify outline and crease signed offsets at the GT pose are each within ±0.1 px (CPU-only, no tracks needed)."""
+    dev_dir = os.path.join(ROOT, 'dev')
+    if not os.path.isfile(os.path.join(dev_dir, 'cost_at_gt.py')):
+        pytest.skip('dev/cost_at_gt.py not present on this branch')
+    if dev_dir not in sys.path:
+        sys.path.insert(0, dev_dir)
+
+    from cost_at_gt import signed_offsets
+    from motiontrack.camera import Camera, rodrigues
+    from motiontrack.frames import FrameSource
+    from motiontrack.mesh import MeshObject
+    from motiontrack.solve.scene import Obj, Scene
 
     cfg = json.load(open(CFG_PATH))
     out_dir = os.path.normpath(os.path.join(os.path.dirname(CFG_PATH), cfg['synth']['out_dir']))
@@ -133,13 +141,49 @@ def test_gt_minimum_unbiased():
         )
         assert r0.returncode == 0, f'masks stage failed: {r0.stderr or r0.stdout}'
 
-    res = subprocess.run(
-        [sys.executable, cost_script, run_json, '--tol', '0.1'],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    assert res.returncode == 0, f'GT-minimum cue bias exceeded ±0.1 px:\n{res.stdout}\n{res.stderr}'
+    f0, f1 = run['frames']
+    frames = list(range(f0, f1 + 1))
+    W, H = run['work_size']
+    fs = FrameSource(frames, pattern=run['footage']['pattern'], size=(W, H), cache_dir=run['cache'])
+    rgb = fs.load_all()
+    gray = np.stack([cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in rgb])
+    C = np.load(run['camera']['npz'])[run['camera']['key']]
+    cam = Camera.from_gl_rows(C, W, H, *run['camera']['tan_half'])
+    V, Fc = load_obj(run['mesh']['obj'])
+    pid = np.load(run['mesh']['part_ids'])
+    masks = np.load(masks_path)
+
+    sobjs = []
+    for j, oc in enumerate(run['objects']):
+        gt = np.load(os.path.join(out_dir, f'gt_{oc["name"]}.npy'))
+        sref = float(np.cbrt(np.linalg.det(gt[0][:3, :3])))
+        ob = MeshObject(oc['name'], V, Fc[(pid[Fc] == oc['part']).all(1)], scale=sref)
+        P = [cam.pose_from_world_rows(i, gt[i]) for i in range(len(gt))]
+        R_gt = np.array([rodrigues(p[0]) for p in P])
+        t_gt = np.array([p[1] for p in P])
+        sobjs.append(Obj(ob, masks[j], R_gt, t_gt))
+
+    params = run.get('solve', {}).get('params', {})
+    sc = Scene(sobjs, cam.K, gray=gray, focal=False, log=lambda *a, **k: None, **params)
+    sc.region = False
+    sc.edge_search = 4.0
+
+    # Sample evenly across the clip on CPU (or all frames if embreex is available)
+    try:
+        __import__('embreex')
+        eval_frames = list(range(len(frames)))
+    except ImportError:
+        eval_frames = list(range(0, len(frames), 5))
+
+    for so in sobjs:
+        sc.update_sil(so, frames=eval_frames)
+        sc.update_edges(so, frames=eval_frames)
+        for cue, terms in (('outline', so.sil), ('crease', so.edge)):
+            signed, mag, n = signed_offsets(sc, so, terms)
+            assert n > 0, f'{so.name} {cue}: no matched samples'
+            assert abs(signed) <= 0.1, (
+                f'{so.name} {cue} biased at GT pose: signed={signed:+.3f} px (|err|={mag:.3f} px, n={n})'
+            )
 
 
 @pytest.mark.xfail(strict=True, reason='P11 follow-up: ±0.1 px end-crease pattern -> 0.5° tilt+depth')
