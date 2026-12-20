@@ -90,16 +90,21 @@ def snap_to_creases(obj, Xr, d, K, rvec, t, angle_deg, radius_px=3.0):
     # pixel footprint in rest units at each point's depth
     zc = (s * Xr @ R.T + t)[:, 2]
     rad = radius_px * np.maximum(zc, 1e-6) / K[0, 0] / s
-    # closest point on every crease segment (chunked: points x segments)
-    best_d2 = np.full(len(Xr), np.inf); best_P = Xr.copy(); best_seg = np.full(len(Xr), -1)
+    # closest point on the nearest crease segments: KD-tree on segment midpoints, then exact projection onto the
+    # k nearest segments (dense scanned meshes have >10k short sharp edges, so no all-pairs search)
+    from scipy.spatial import cKDTree
+    key = id(A)
+    if getattr(obj, '_sharp_tree_key', None) != key:
+        obj._sharp_tree = cKDTree(0.5 * (A + B)); obj._sharp_tree_key = key
     AB = B - A; L2 = np.maximum((AB * AB).sum(1), 1e-30)
-    for c0 in range(0, len(Xr), 512):
-        X = Xr[c0:c0 + 512]
-        u = np.clip(((X[:, None] - A[None]) * AB[None]).sum(-1) / L2[None], 0, 1)
-        P = A[None] + u[..., None] * AB[None]
-        d2 = ((X[:, None] - P) ** 2).sum(-1)
-        j = d2.argmin(1); r = np.arange(len(X))
-        best_d2[c0:c0 + 512] = d2[r, j]; best_P[c0:c0 + 512] = P[r, j]; best_seg[c0:c0 + 512] = j
+    kq = min(8, len(A))
+    _, J = obj._sharp_tree.query(Xr, k=kq)
+    J = np.asarray(J).reshape(len(Xr), kq)
+    u = np.clip(((Xr[:, None] - A[J]) * AB[J]).sum(-1) / L2[J], 0, 1)
+    P = A[J] + u[..., None] * AB[J]
+    d2 = ((Xr[:, None] - P) ** 2).sum(-1)
+    jj = d2.argmin(1); r = np.arange(len(Xr))
+    best_d2, best_P, best_seg = d2[r, jj], P[r, jj], J[r, jj]
     ok = best_d2 <= rad ** 2
     if not ok.any():
         return Xr, d

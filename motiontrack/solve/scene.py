@@ -137,7 +137,7 @@ class Scene:
     def __init__(self, objs, K0, gray=None, focal=False, log=print,
                  sig_rot=0.003, sig_pos=0.0005, sig_normal=0.004, sig_focal=0.25,
                  lattice_sig_smooth=0.002, lattice_sig_mag=0.006,
-                 w_sil=1.0, w_edge=0.5, max_tracks_global=3000, seed=0, refine_outline=0.0, edge_pick='strongest', edge_snap=False):
+                 w_sil=1.0, w_edge=0.5, max_tracks_global=3000, seed=0, refine_outline=0.0, edge_pick='nearest', edge_snap=True):
         self.objs = objs
         self.K0 = np.asarray(K0, float)
         self.m = 1.0
@@ -151,7 +151,7 @@ class Scene:
         self.sig_track, self.sig_sil, self.sig_edge = 1.5, 1.5, 1.5
         self.gate = 30.0
         self.edge_search = 6.0
-        self.edge_pick = edge_pick       # 'strongest' (old) or 'nearest' (multi-hypothesis, see match_edges)
+        self.edge_pick = edge_pick       # 'nearest' (multi-hypothesis, see match_edges) or 'strongest' (old)
         self.edge_snap = edge_snap       # snap crease samples onto the mesh's true sharp edges
         self.max_tracks_global = max_tracks_global
         self.rng = np.random.default_rng(seed)
