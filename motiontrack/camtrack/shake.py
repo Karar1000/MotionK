@@ -130,6 +130,11 @@ def _replay(prof, n, fps, speed=1.0, offset_s=0.0, fade_s=0.5):
     s = np.c_[np.asarray(prof['samples']['rotation_deg']), np.asarray(prof['samples']['translation'])]
     src_fps = prof['fps']
     L = len(s)
+    t = (offset_s + np.arange(n) / fps * speed) * src_fps
+    if t.min() >= 0 and t.max() <= L - 1 + 1e-9:           # the capture is long enough: play it as it is
+        i0 = np.minimum(np.floor(t).astype(int), L - 1)
+        a = (t - i0)[:, None]
+        return (1 - a) * s[i0] + a * s[np.minimum(i0 + 1, L - 1)]
     fade = int(min(L // 3, round(fade_s * src_fps)))
     if fade > 1:                                           # loop: last `fade` frames blend into the first
         w = np.linspace(0, 1, fade)[:, None]
@@ -138,7 +143,6 @@ def _replay(prof, n, fps, speed=1.0, offset_s=0.0, fade_s=0.5):
     else:
         loop = s
     P = len(loop)
-    t = (offset_s + np.arange(n) / fps * speed) * src_fps
     i0 = np.floor(t).astype(int)
     a = (t - i0)[:, None]
     return (1 - a) * loop[i0 % P] + a * loop[(i0 + 1) % P]
