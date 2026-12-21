@@ -214,3 +214,47 @@ def test_mcp_write_guards_workspace_and_url_allowlist(tmp_path):
     finally:
         proc.stdin.close()
         proc.wait(timeout=5)
+
+
+def test_mcp_spec_v2_tools(tmp_path):
+    """Verify P20 spec-native MCP tools: describe_motion, compare_motion, export_spec, import_spec."""
+    src_3d = os.path.join(ROOT, 'tests', 'assets', 'spec', 'object_and_camera_3d.motionk.json')
+    src_web = os.path.join(ROOT, 'tests', 'assets', 'spec', 'web_reveal_stagger.motionk.json')
+    usda_out = tmp_path / 'scene.usda'
+    reimp_out = tmp_path / 'reimp.motionk.json'
+
+    proc = _spawn_server()
+    try:
+        r_desc = _rpc(proc, {
+            'jsonrpc': '2.0', 'id': 20, 'method': 'tools/call',
+            'params': {'name': 'describe_motion', 'arguments': {'spec_path': src_web}},
+        })
+        assert r_desc['result']['isError'] is False, r_desc['result']['content'][0]['text']
+        desc = json.loads(r_desc['result']['content'][0]['text'])
+        assert 'summary' in desc and 'tokens' in desc and 'patterns' in desc
+
+        r_cmp = _rpc(proc, {
+            'jsonrpc': '2.0', 'id': 21, 'method': 'tools/call',
+            'params': {'name': 'compare_motion', 'arguments': {'spec_a': src_3d, 'spec_b': src_3d}},
+        })
+        assert r_cmp['result']['isError'] is False, r_cmp['result']['content'][0]['text']
+        cmp_data = json.loads(r_cmp['result']['content'][0]['text'])
+        assert cmp_data['shared_channels'] >= 1
+
+        r_exp = _rpc(proc, {
+            'jsonrpc': '2.0', 'id': 22, 'method': 'tools/call',
+            'params': {'name': 'export_spec', 'arguments': {'spec_path': src_3d, 'out_path': str(usda_out)}},
+        })
+        assert r_exp['result']['isError'] is False, r_exp['result']['content'][0]['text']
+        assert usda_out.is_file() and usda_out.stat().st_size > 0
+
+        r_imp = _rpc(proc, {
+            'jsonrpc': '2.0', 'id': 23, 'method': 'tools/call',
+            'params': {'name': 'import_spec', 'arguments': {'src_path': str(usda_out), 'out_path': str(reimp_out)}},
+        })
+        assert r_imp['result']['isError'] is False, r_imp['result']['content'][0]['text']
+        imp_data = json.loads(r_imp['result']['content'][0]['text'])
+        assert imp_data['validation_errors'] == []
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=5)
