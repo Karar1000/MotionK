@@ -301,6 +301,59 @@ TOOLS = [
             'additionalProperties': False,
         },
     },
+    {
+        'name': 'describe_motion',
+        'description': 'Describe a MotionK spec v1 document: motion tokens, named patterns, quality checks, and summary (P17/P20).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'spec_path': {'type': 'string', 'description': 'Path to a .motionk.json document.'},
+            },
+            'required': ['spec_path'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'compare_motion',
+        'description': 'Compare two MotionK spec v1 documents across entities, tokens, and shared channels (P17/P20).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'spec_a': {'type': 'string', 'description': 'Path to first .motionk.json document.'},
+                'spec_b': {'type': 'string', 'description': 'Path to second .motionk.json document.'},
+            },
+            'required': ['spec_a', 'spec_b'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'export_spec',
+        'description': 'Export a MotionK spec v1 document to glTF 2.0, USD ASCII (.usda), Lottie JSON, GSAP, or CSS (P14/P20).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'spec_path': {'type': 'string', 'description': 'Path to input .motionk.json document.'},
+                'out_path': {'type': 'string', 'description': 'Output file path.'},
+                'format': {'type': 'string', 'enum': ['gltf', 'usd', 'lottie', 'gsap', 'css']},
+            },
+            'required': ['spec_path', 'out_path'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'import_spec',
+        'description': 'Import glTF 2.0, USD ASCII (.usda), or Lottie JSON into a validated MotionK spec v1 document (P15/P20).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'src_path': {'type': 'string', 'description': 'Path to input .gltf, .usda, or Lottie .json file.'},
+                'out_path': {'type': 'string', 'description': 'Path to output .motionk.json file.'},
+                'format': {'type': 'string', 'enum': ['gltf', 'usd', 'lottie']},
+            },
+            'required': ['src_path', 'out_path'],
+            'additionalProperties': False,
+        },
+    },
 ]
 
 
@@ -518,6 +571,81 @@ def _tool_export_gsap(args):
             tmp_ctx.cleanup()
 
 
+def _tool_describe_motion(args):
+    from motiontrack import spec
+    from motiontrack.spec.analysis import describe_motion
+
+    path = _resolve_path(args['spec_path'])
+    doc = spec.load(path)
+    return describe_motion(doc)
+
+
+def _tool_compare_motion(args):
+    from motiontrack import spec
+    from motiontrack.spec.analysis import compare_specs
+
+    doc_a = spec.load(_resolve_path(args['spec_a']))
+    doc_b = spec.load(_resolve_path(args['spec_b']))
+    return compare_specs(doc_a, doc_b)
+
+
+def _tool_export_spec(args):
+    from motiontrack import spec
+    from motiontrack.spec.__main__ import _infer_format
+
+    src = _resolve_path(args['spec_path'])
+    dst = _resolve_path(args['out_path'])
+    fmt = args.get('format') or _infer_format(dst)
+    if fmt not in ('gltf', 'usd', 'lottie', 'gsap', 'css'):
+        raise ValueError(f'Could not infer export format from {dst!r}; pass format')
+    doc = spec.load(src)
+    if fmt == 'gltf':
+        from motiontrack.export.gltf import export_gltf
+        export_gltf(doc, dst)
+    elif fmt == 'usd':
+        from motiontrack.export.usd import export_usd
+        export_usd(doc, dst)
+    elif fmt == 'lottie':
+        from motiontrack.export.lottie import export_lottie
+        export_lottie(doc, dst)
+    else:
+        from motiontrack.spec.web import to_program
+        from motiontrack.web.codegen import emit_css, emit_gsap
+        prog = to_program(doc)
+        code = emit_gsap(prog) if fmt == 'gsap' else emit_css(prog)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        Path(dst).write_text(code, encoding='utf-8')
+    return {'out_path': dst, 'format': fmt, 'bytes': os.path.getsize(dst)}
+
+
+def _tool_import_spec(args):
+    from motiontrack import spec
+    from motiontrack.spec.__main__ import _infer_format
+    from motiontrack.spec.importers import from_gltf, from_lottie, from_usda
+
+    src = _resolve_path(args['src_path'])
+    dst = _resolve_path(args['out_path'])
+    fmt = args.get('format') or _infer_format(src)
+    if fmt not in ('gltf', 'usd', 'lottie'):
+        raise ValueError(f'Could not infer import format from {src!r}; pass format')
+    if fmt == 'gltf':
+        doc = from_gltf(src)
+    elif fmt == 'usd':
+        doc = from_usda(src)
+    else:
+        doc = from_lottie(src)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    spec.save(doc, dst)
+    errs = spec.validate(doc)
+    return {
+        'out_path': dst,
+        'format': fmt,
+        'entities': len(doc['entities']),
+        'channels': len(doc['channels']),
+        'validation_errors': errs,
+    }
+
+
 _HANDLERS = {
     'check_environment': _tool_check_environment,
     'track_clip': _tool_track_clip,
@@ -526,6 +654,10 @@ _HANDLERS = {
     'record_website': _tool_record_website,
     'analyse_website': _tool_analyse_website,
     'export_gsap': _tool_export_gsap,
+    'describe_motion': _tool_describe_motion,
+    'compare_motion': _tool_compare_motion,
+    'export_spec': _tool_export_spec,
+    'import_spec': _tool_import_spec,
 }
 
 
