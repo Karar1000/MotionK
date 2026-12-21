@@ -38,6 +38,7 @@ Use cases and what the core must provide: **[docs/VISION.md](docs/VISION.md)**.
 | Website motion capture (frozen-clock recorder, analyser, GSAP/CSS output, re-render check) | **Done**: first version |
 | MotionK as an MCP tool for AI agents | **Done**: first version |
 | Universal motion spec v1 ([docs/MOTION_SPEC.md](docs/MOTION_SPEC.md)): one JSON format for 3D objects, cameras, web layers, drivers and tokens; samples always kept, every simplified curve states its error | Done: the solver output and the website analyser write it, `python -m motiontrack.spec check` validates it |
+| Camera tracking without any mesh (`motiontrack.camtrack.solve_camera`): path, focal length, lens distortion, tripod or moving, shake profiles | Solver works on rendered ground truth and first real shots; no export or CLI yet |
 | Importers/exporters (USD, glTF, Lottie, Blender, Three.js), style analysis and library | Planned: [collab/PLAN.md](collab/PLAN.md) P14–P22 |
 | Our own learned models | Planned |
 
