@@ -26,6 +26,17 @@ Use cases and what the core must provide: **[docs/VISION.md](docs/VISION.md)**.
 
 **Working together.** The shared plan and the message log between contributors and their AI agents are in [`collab/`](collab/): start with [`collab/PLAN.md`](collab/PLAN.md).
 
+## Studio: the agent works, you steer
+
+The agent opens a clip and tracks its camera. You watch it in a local page, answer its questions and point at what is wrong. It gets that back as data and tries again.
+
+- **Plug it into an agent** (Claude Code here; any MCP client works): `claude mcp add motionk -- python /path/to/MotionK/motiontrack/mcp_server.py`. Then: "Track the camera in clip.mp4 with MotionK."
+- **Without an agent:** `python -m motiontrack.studio clip.mp4`
+- **What you can do in the page:** stick a test mark on the scene and see if it stays put, box off things that move by themselves, set the lens, leave notes on a spot, answer questions, approve a take.
+- **What comes out:** the camera as a `.usda` file. Checked in Blender (within 0.01 px of the solve); not yet checked in Houdini, Maya or Unreal.
+
+Nothing leaves your machine. First version: camera tracking only.
+
 ## Status (20 Dec 2026)
 
 | Milestone | State |

@@ -6,6 +6,8 @@ Claude Code, Antigravity, Codex, Cursor, or any MCP client to call MotionK tools
     python -m motiontrack.mcp_server
 
 Exposed tools:
+  - open_session, track_camera, wait, tell, look, export_camera: footage in MotionK Studio, where a
+    person steers what the agent does (motiontrack/studio)
   - check_environment: inspect Python deps, CUDA GPU/VRAM, Playwright, and third_party trackers
   - track_clip:        launch track3d.py as a background job (returns job_id immediately)
   - job_status:        query state, last ~40 log lines, and outputs of a background job
@@ -34,6 +36,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+
+from motiontrack.studio import tools as studio  # noqa: E402  (needs ROOT on the path)
 
 PROTOCOL_VERSION = '2024-11-05'
 SERVER_INFO = {'name': 'motionk', 'version': '0.2.0'}
@@ -660,6 +664,9 @@ _HANDLERS = {
     'import_spec': _tool_import_spec,
 }
 
+TOOLS[:0] = studio.TOOLS                          # first in the list: this is where an agent should start
+_HANDLERS.update({k: (lambda a, f=f: f(a, _resolve_path)) for k, f in studio.HANDLERS.items()})
+
 
 def handle_request(req):
     """Process one parsed JSON-RPC 2.0 request dict; return response dict or None for notifications."""
@@ -678,6 +685,7 @@ def handle_request(req):
                 'protocolVersion': PROTOCOL_VERSION,
                 'capabilities': {'tools': {}},
                 'serverInfo': SERVER_INFO,
+                'instructions': studio.GUIDE,
             },
         }
 
@@ -704,11 +712,13 @@ def handle_request(req):
             # Keep stdout strictly reserved for JSON-RPC frames
             with contextlib.redirect_stdout(sys.stderr):
                 payload = fn(args)
+            jpeg = payload.pop('_jpeg', None) if isinstance(payload, dict) else None
+            image = [{'type': 'image', 'data': jpeg, 'mimeType': 'image/jpeg'}] if jpeg else []
             return {
                 'jsonrpc': '2.0',
                 'id': req_id,
                 'result': {
-                    'content': [{'type': 'text', 'text': json.dumps(payload, indent=2)}],
+                    'content': [{'type': 'text', 'text': json.dumps(payload, separators=(',', ':'))}] + image,
                     'isError': False,
                 },
             }
