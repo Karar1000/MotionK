@@ -1,12 +1,27 @@
-"""Command line: convert to, check and inspect MotionK spec documents.
+"""Command line: convert to, check and export MotionK spec documents.
 
     python -m motiontrack.spec convert out/b3_motion.json out/b3.motionk.json   # solver output -> spec
     python -m motiontrack.spec check out/b3.motionk.json                        # schema + rules + curve fits
+    python -m motiontrack.spec export shot.motionk.json shot.gltf               # gltf | usd | lottie | gsap | css
 """
 import argparse
+import os
 import sys
 
 from . import load, save, validate, check_fit
+
+
+def _infer_format(dst):
+    ext = os.path.splitext(dst)[1].lower()
+    return {
+        '.gltf': 'gltf',
+        '.usda': 'usd',
+        '.usd': 'usd',
+        '.lottie': 'lottie',
+        '.json': 'lottie',
+        '.css': 'css',
+        '.js': 'gsap',
+    }.get(ext)
 
 
 def main(argv=None):
@@ -16,7 +31,34 @@ def main(argv=None):
     c.add_argument('src'); c.add_argument('dst')
     k = sub.add_parser('check', help='validate a spec document and measure every curve against its samples')
     k.add_argument('path')
+    e = sub.add_parser('export', help='export a MotionK spec document to glTF, USD, Lottie, GSAP, or CSS')
+    e.add_argument('src'); e.add_argument('dst')
+    e.add_argument('--format', choices=['gltf', 'usd', 'lottie', 'gsap', 'css'], default=None)
     a = ap.parse_args(argv)
+    if a.cmd == 'export':
+        fmt = a.format or _infer_format(a.dst)
+        if not fmt:
+            ap.error(f'Could not infer export format from {a.dst!r}; pass --format')
+        doc = load(a.src)
+        if fmt == 'gltf':
+            from ..export.gltf import export_gltf
+            export_gltf(doc, a.dst)
+        elif fmt == 'usd':
+            from ..export.usd import export_usd
+            export_usd(doc, a.dst)
+        elif fmt == 'lottie':
+            from ..export.lottie import export_lottie
+            export_lottie(doc, a.dst)
+        elif fmt in ('gsap', 'css'):
+            from .web import to_program
+            from ..web.codegen import emit_gsap, emit_css
+            prog = to_program(doc)
+            code = emit_gsap(prog) if fmt == 'gsap' else emit_css(prog)
+            os.makedirs(os.path.dirname(os.path.abspath(a.dst)), exist_ok=True)
+            with open(a.dst, 'w', encoding='utf-8') as fh:
+                fh.write(code)
+        print(f'exported {a.dst} ({fmt})')
+        return 0
     if a.cmd == 'convert':
         from .. import motion_io
         from .rigid import from_motion_io
