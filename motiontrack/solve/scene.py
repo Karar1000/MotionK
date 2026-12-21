@@ -374,7 +374,9 @@ class Scene:
         # threads; everything that draws random numbers stays in the original sequential order below
         samp = lambda f: crease_samples(ob.mesh, self.Km(f), rvec_of(ob.R[f]), ob.t[f], W, H, snap=self.edge_snap)
         sharp_edges(ob.mesh, 25.0)                       # build the shared crease cache once, before the threads
-        pool = _frame_pool()
+        # Embree is thread-safe; trimesh's pure-Python/rtree fallback (libspatialindex) segfaults under threads.
+        ray_thread_safe = 'embree' in type(ob.mesh.tm.ray).__module__.lower()
+        pool = _frame_pool() if ray_thread_safe else None
         pre = list(pool.map(samp, frs)) if pool and len(frs) > 1 else [samp(f) for f in frs]
         for f, (Xr, d2) in zip(frs, pre):
             if len(Xr) < 5:
