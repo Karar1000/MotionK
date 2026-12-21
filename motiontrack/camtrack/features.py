@@ -52,9 +52,26 @@ def _detect(img, active, max_new, min_dist, quality, grid=(8, 6), mask=None):
     return p[:max_new]
 
 
+def _with_contrast(frames, tracks, least, size=15):
+    H, W = frames[0].shape
+    seen = [[] for _ in tracks]
+    for f, im in enumerate(frames):
+        g = np.asarray(im, np.float32)
+        m = cv2.blur(g, (size, size))
+        sd = np.sqrt(np.maximum(cv2.blur(g * g, (size, size)) - m * m, 0))
+        for t, s in zip(tracks, seen):
+            if 0 <= f - t['start'] < len(t['pts']):
+                x, y = np.ravel(t['pts'][f - t['start']])
+                s.append(sd[min(H - 1, max(0, int(round(float(y))))), min(W - 1, max(0, int(round(float(x)))))])
+    return [t for t, s in zip(tracks, seen) if np.median(s) >= least]
+
+
 def klt_tracks(frames, max_tracks=2000, min_dist=12, quality=0.01, win=21, levels=4, fb_px=0.5,
-               anchor_every=10, anchor_px=1.0, min_len=5, reseed_every=1, mask=None, log=print):
+               anchor_every=10, anchor_px=1.0, min_len=5, reseed_every=1, mask=None, min_contrast=2.5,
+               log=print):
     """frames: list of uint8 grey images. Returns tracks (N, F, 2) float64 (nan = not tracked).
+    min_contrast: tracks whose surroundings vary less than this (median grey-level std) are dropped: on an
+    empty backdrop the tracker follows noise, not the scene.
     mask: optional (H, W) bool, where corners may start (False = ignore, e.g. a moving object)."""
     F = len(frames)
     H, W = frames[0].shape
@@ -120,6 +137,8 @@ def klt_tracks(frames, max_tracks=2000, min_dist=12, quality=0.01, win=21, level
                 act.append(len(tracks) - 1)
                 anchor[len(tracks) - 1] = (f, p.astype(np.float32))
     keep = [t for t in tracks if len(t['pts']) >= min_len]
+    if min_contrast > 0:
+        keep = _with_contrast(frames, keep, min_contrast)
     out = np.full((len(keep), F, 2), np.nan)
     for n, t in enumerate(keep):
         out[n, t['start']:t['start'] + len(t['pts'])] = np.array(t['pts'])

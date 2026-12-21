@@ -488,6 +488,48 @@ def _reconstruct(tracks, vis, frames, pair, lens, solve, prior=None, log=None, o
     return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, False, frames, log)
 
 
+def _slide_lens(tracks, vis0, frames, rec, f, solve, prior, log, outlier_px, flip=False):
+    """The reconstruction `rec` carried over to focal length f, then solved: first with f held, then free.
+    A longer lens from further back gives nearly the same picture, which is what traps a solve started at the
+    wrong lens. Moving every camera back in proportion goes along that valley instead of climbing out of it.
+    flip: start from the depth-reversed scene with the camera turning the other way. The longer the lens, the
+    more alike the two look (the Necker cube), so a solve can settle in the wrong one."""
+    s = f / rec['lens'].f
+    Rs, Ts, Xs, lens, vis = dict(rec['R']), {}, dict(rec['X']), rec['lens'].with_(f=f), rec['vis'].copy()
+    P = np.array(list(Xs.values()))
+    T0 = dict(rec['T'])
+    if flip:
+        D, mid, ref = np.diag([1.0, 1.0, -1.0]), np.median(P, 0), Rs[sorted(Rs)[len(Rs) // 2]]
+        T0 = {c: Rs[c] @ mid + T for c, T in T0.items()}
+        Rs = {c: D @ R @ ref.T @ D for c, R in Rs.items()}
+        P = (P - mid) @ ref.T @ D
+        Xs = dict(zip(Xs, P))
+    for c, T in T0.items():
+        Ts[c] = T + np.array([0.0, 0.0, (s - 1.0) * float(np.median(P @ Rs[c][2] + T[2]))])
+    a, score = min(Rs), None
+    try:
+        for mask in ((False, *solve[1:]), solve, solve):
+            r = _adjust(tracks, vis, Rs, Ts, Xs, lens, a, mask, prior=prior, tol=1e-4)
+            Rs, Ts, Xs, lens = r['R'], r['T'], r['X'], r['lens']
+            flat = _flat(tracks, vis0, lens)
+            for c in (c for c in frames if c not in Rs):
+                near = min(Rs, key=lambda r_: abs(r_ - c))
+                res = _register(flat, vis0, Xs, c, lens.K, guess=(Rs[near], Ts[near]))
+                if res is not None:
+                    Rs[c], Ts[c] = res[0], res[1]
+            new = [i for i in np.nonzero(vis0[:, sorted(Rs)].sum(1) >= 2)[0].tolist() if i not in Xs]
+            Xs.update(_triangulate(flat, vis0, Rs, Ts, lens.K, sorted(Rs), new))
+            _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, lens, outlier_px)
+            e = _obs_errors(tracks, vis0, Rs, Ts, Xs, lens)[2]
+            now = robust_score(np.r_[e, np.full(max(0, int(vis0[:, frames].sum()) - len(e)), np.inf)])
+            if now > 1.1 * rec['score'] or (score is not None and now > 0.999 * score and mask == solve):
+                break
+            score = now
+    except (cv2.error, np.linalg.LinAlgError):
+        return None
+    return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, False, frames, log)
+
+
 def _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, nodal, frames, log):
     e = _obs_errors(tracks, vis0, Rs, Ts, Xs, lens, nodal)[2]
     med = float(np.median(e)) if len(e) else 1e9
@@ -667,8 +709,11 @@ def _lens_terms(tracks, rec, solve, prior, log):
 
 # ---------------------------------------------------------------------------------- public entry point
 
-START_FOVS = (55.0, 18.0, 35.0, 85.0)  # focal unknown: solved from each until two of them agree
-SAME_FOCAL = 0.05                    # two starts ending this close (relative) are the same answer
+START_FOVS = (55.0, 18.0, 35.0, 85.0)  # focal unknown: solved from the first; the others only if that fails
+LADDER_FOVS = (10.0, 20.0, 38.0, 70.0)       # then tried from that solution (see _slide_lens)
+FLIP_FOVS = (15.0, 38.0)                     # and from its depth-reversed twin
+SAME_LENS = 0.12                     # |log focal ratio| below this: the same answer
+RIVAL = 1.01                         # another lens whose score is within 1% of the best cannot be ruled out
 MEASURED_BELOW = 0.02                # focal known to better than 2% from the tracks alone = 'measured'
 K_SIGMA = (0.3, 0.2)                 # soft hint that k1, k2 are small, so a few early frames can't run away
 
@@ -716,7 +761,7 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
 
     # 1-2: the keyframe reconstruction. The lens is free from the first adjustment on
     def recon(nodal):
-        got, tried = None, []
+        got = None
         for ln in starts:
             try:
                 kw = dict(prior=prior, log=log, outlier_px=outlier_px)
@@ -728,15 +773,33 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
                 continue
             if got is None or (r['n_frames'], -r['score']) > (got['n_frames'], -got['score']):
                 got = r
-            if nodal:
-                if (got['n_frames'] == len(ks) and got['score'] < 1.0) or mode == 'auto' and par > nodal_px:
-                    break
-                continue
-            # on a real shot of a moving camera a wrong lens can fit half the tracks well and look finished
-            # (a 15 deg lens came out as 81 deg, "+-1.7%"), so one start's answer is not trusted alone
-            if any(abs(math.log(r['lens'].f / o['lens'].f)) < SAME_FOCAL for o in tried):
+            if (got['n_frames'] == len(ks) and got['score'] < 1.0) or nodal and mode == 'auto' and par > nodal_px:
                 break
-            tried.append(r)
+            if not nodal:
+                break
+        if got is None or nodal or focal or focal_prior:
+            return got
+        # On a real shot a wrong lens can fit half the tracks well and look finished (a 15 deg lens came out
+        # as 81 deg, "+-1.7%"). So slide that solution to other lenses and keep what explains the most
+        far = lambda a, b: abs(math.log(a / b)) > SAME_LENS
+        tried, held = [got], []
+        for _ in range(2):
+            base = got
+            for fov, flip in [(v, False) for v in LADDER_FOVS] + [(v, True) for v in FLIP_FOVS]:
+                f1 = focal_of_fov(fov, W)
+                if flip or all(far(f1, t['lens'].f) for t in tried) and all(far(f1, h) for h in held):
+                    if not flip:
+                        held.append(f1)
+                    r = _slide_lens(tracks, vis_all, ks, base, f1, solve, prior, log, outlier_px, flip)
+                    if r is not None:
+                        tried.append(r)
+                        if (r['n_frames'], -r['score']) > (got['n_frames'], -got['score']):
+                            got = r
+            if got is base:
+                break
+            held = []
+        got['rivals'] = [t['lens'].f for t in tried if t['score'] < RIVAL * got['score'] and
+                         t['n_frames'] >= got['n_frames'] and far(t['lens'].f, got['lens'].f)]
         return got
 
     if mode == 'nodal' or best is None or (mode == 'auto' and par <= nodal_px):
@@ -799,7 +862,11 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
         if not again and moved <= 1e-4 * vis.sum():
             break
     f_sigma = None if focal else float(sigma[0])
-    source = 'given' if focal else 'measured' if f_sigma <= MEASURED_BELOW else 'inferred'
+    rivals = sorted(rec.get('rivals', []))
+    source = 'given' if focal else 'measured' if f_sigma <= MEASURED_BELOW and not rivals else 'inferred'
+    if rivals:
+        log('    WARNING: other lenses explain the shot about as well: ' +
+            ', '.join(f'{2 * math.degrees(math.atan(W / 2 / f)):.0f} deg' for f in rivals) + '. Give the lens if known')
     if focal_prior and not focal:
         f_sigma = 1.0 / math.hypot(1.0 / max(f_sigma, 1e-9), 1.0 / focal_prior[1])
     k_source = ('assumed none' if distortion is None else 'given' if not bend else
@@ -816,7 +883,7 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
     per_frame = np.array([np.median(ev[ec == c]) if (ec == c).any() else np.nan for c in range(F)])
     dropped = len(_obs_errors(tracks, vis_all, Rs, Ts, Xs, lens, nodal)[2]) - len(ev)
     out = dict(R_wc=R_wc, t_wc=t_wc, lens=lens, K=lens.K, focal=lens.f, W=W, H=H, points=pts, mode=mode,
-               focal_sigma_pct=None if f_sigma is None else 100.0 * f_sigma, focal_source=source,
+               focal_sigma_pct=None if f_sigma is None else 100.0 * f_sigma, focal_source=source, focal_rivals=rivals,
                distortion=(lens.k1, lens.k2), distortion_source=k_source,
                per_frame_px=per_frame, rms_px=float(np.sqrt(np.mean(ev ** 2))) if len(ev) else None,
                median_px=float(np.median(ev)) if len(ev) else None, n_registered=len(Rs), n_points=len(Xs),
