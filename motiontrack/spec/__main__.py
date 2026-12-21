@@ -34,7 +34,24 @@ def main(argv=None):
     e = sub.add_parser('export', help='export a MotionK spec document to glTF, USD, Lottie, GSAP, or CSS')
     e.add_argument('src'); e.add_argument('dst')
     e.add_argument('--format', choices=['gltf', 'usd', 'lottie', 'gsap', 'css'], default=None)
+    im = sub.add_parser('import', help='import glTF, USD (.usda), or Lottie JSON into a MotionK spec document')
+    im.add_argument('src'); im.add_argument('dst')
+    im.add_argument('--format', choices=['gltf', 'usd', 'lottie'], default=None)
     a = ap.parse_args(argv)
+    if a.cmd == 'import':
+        fmt = a.format or _infer_format(a.src)
+        if fmt not in ('gltf', 'usd', 'lottie'):
+            ap.error(f'Could not infer import format from {a.src!r}; pass --format gltf|usd|lottie')
+        from .importers import from_gltf, from_usda, from_lottie
+        if fmt == 'gltf':
+            doc = from_gltf(a.src)
+        elif fmt == 'usd':
+            doc = from_usda(a.src)
+        else:
+            doc = from_lottie(a.src)
+        save(doc, a.dst)
+        print(f'imported {a.src} -> {a.dst} ({fmt}: {len(doc["entities"])} entities, {len(doc["channels"])} channels)')
+        return 0
     if a.cmd == 'export':
         fmt = a.format or _infer_format(a.dst)
         if not fmt:
