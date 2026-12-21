@@ -491,7 +491,8 @@ def _reconstruct(tracks, vis, frames, pair, lens, solve, prior=None, log=None, o
 def _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, nodal, frames, log):
     e = _obs_errors(tracks, vis0, Rs, Ts, Xs, lens, nodal)[2]
     med = float(np.median(e)) if len(e) else 1e9
-    score = robust_score(e)
+    seen = int(vis0[:, frames].sum())           # what no point explains counts as a miss
+    score = robust_score(np.r_[e, np.full(max(0, seen - len(e)), np.inf)])
     if log:
         log(f'    {"tripod" if nodal else "moving"}: f={lens.f:.1f}px k=({lens.k1:+.4f}, {lens.k2:+.4f})  '
             f'frames {len(Rs)}/{len(frames)}  points {len(Xs)}  median {med:.3f}px  score {score:.3f}px')
@@ -666,7 +667,8 @@ def _lens_terms(tracks, rec, solve, prior, log):
 
 # ---------------------------------------------------------------------------------- public entry point
 
-START_FOVS = (55.0, 35.0, 85.0)      # focal unknown: solved from the first; the others only if that fails
+START_FOVS = (55.0, 18.0, 35.0, 85.0)  # focal unknown: solved from each until two of them agree
+SAME_FOCAL = 0.05                    # two starts ending this close (relative) are the same answer
 MEASURED_BELOW = 0.02                # focal known to better than 2% from the tracks alone = 'measured'
 K_SIGMA = (0.3, 0.2)                 # soft hint that k1, k2 are small, so a few early frames can't run away
 
@@ -714,7 +716,7 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
 
     # 1-2: the keyframe reconstruction. The lens is free from the first adjustment on
     def recon(nodal):
-        got = None
+        got, tried = None, []
         for ln in starts:
             try:
                 kw = dict(prior=prior, log=log, outlier_px=outlier_px)
@@ -726,8 +728,15 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
                 continue
             if got is None or (r['n_frames'], -r['score']) > (got['n_frames'], -got['score']):
                 got = r
-            if (got['n_frames'] == len(ks) and got['score'] < 1.0) or nodal and mode == 'auto' and par > nodal_px:
+            if nodal:
+                if (got['n_frames'] == len(ks) and got['score'] < 1.0) or mode == 'auto' and par > nodal_px:
+                    break
+                continue
+            # on a real shot of a moving camera a wrong lens can fit half the tracks well and look finished
+            # (a 15 deg lens came out as 81 deg, "+-1.7%"), so one start's answer is not trusted alone
+            if any(abs(math.log(r['lens'].f / o['lens'].f)) < SAME_FOCAL for o in tried):
                 break
+            tried.append(r)
         return got
 
     if mode == 'nodal' or best is None or (mode == 'auto' and par <= nodal_px):
