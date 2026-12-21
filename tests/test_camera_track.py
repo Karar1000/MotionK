@@ -20,6 +20,9 @@ from motiontrack.camtrack import align_world, camera_centres, features, focal, f
 from motiontrack.camtrack import Lens, sfm, shake, solve_camera, synth
 
 
+slow = pytest.mark.slow          # skipped by `pytest -m "not slow"`: the quick check while working
+
+
 def _solve(shot, **kw):
     sol = solve_camera(shot['tracks'], shot['W'], shot['H'], log=None, **kw)
     return sol, synth.compare(sol, shot)
@@ -75,6 +78,7 @@ def test_gradient_matches_finite_differences(nodal):
             assert num == pytest.approx(pr.b[p, j], rel=1e-3, abs=1e-4 * np.abs(pr.b).max())
 
 
+@slow
 def test_focal_recovers_from_a_wrong_lens():
     """The bug this solver replaced: with an approximate inner step the adjustment stalled in the
     focal/depth valley and stayed 19% off. From a 25% wrong lens it has to reach the true one."""
@@ -96,6 +100,7 @@ def test_dolly(dolly):
     assert c['pos_mm_median'] < 1.0 and c['pos_mm_max'] < 4.0
 
 
+@slow
 @pytest.mark.parametrize('move, fov', [('orbit', 85), ('dolly_pan', 25), ('tripod_pan', 25), ('tripod_pan', 85)])
 def test_other_moves_and_lenses(move, fov):
     """Narrow and wide lenses. The simulated shots open with only a handful of tracks, so this also covers
@@ -107,6 +112,15 @@ def test_other_moves_and_lenses(move, fov):
     assert c['focal_err_pct'] < 0.3
     assert c['rot_deg_median'] < 0.03 and c['rot_deg_max'] < 0.3
     assert c['pos_mm_median'] < 1.0
+
+
+def test_search_tracks_cover_the_picture():
+    """Tracks come sorted by where they started: the first long ones alone all lay on one strip of the scene."""
+    y, x = np.mgrid[10:710:35j, 10:1270:40j]
+    tracks = np.repeat(np.c_[x.ravel(), y.ravel()][:, None], 20, 1)
+    sub = sfm._spread(tracks, np.isfinite(tracks[..., 0]), list(range(0, 20, 4)), 90)
+    assert len(sub) <= 180
+    assert (tracks[sub, 0].std(0) > 0.85 * tracks[:, 0].std(0)).all()
 
 
 def test_lens_model_matches_opencv():
@@ -121,6 +135,7 @@ def test_lens_model_matches_opencv():
     assert Lens(1000.0, 1280, 720, -0.3).r_max() == pytest.approx(1 / math.sqrt(0.9))
 
 
+@slow
 @pytest.mark.parametrize('move, fov, k1, k2', [('dolly_pan', 70, -0.25, 0.06), ('dolly_pan', 50, 0.1, 0.0),
                                                 ('tripod_pan', 50, -0.1, 0.0), ('tripod_pan', 70, -0.25, 0.06)])
 def test_bent_lens(move, fov, k1, k2):
@@ -136,6 +151,7 @@ def test_bent_lens(move, fov, k1, k2):
     assert c['rot_deg_median'] < 0.02 and c['pos_mm_median'] < 1.0
 
 
+@slow
 def test_known_lens_is_held():
     shot = synth.make_shot(move='dolly_pan', F=48)
     mm = shot['K'][0, 0] / shot['W'] * 36.0
@@ -163,6 +179,7 @@ def test_says_so_when_the_shot_cannot_show_the_lens():
     assert abs(hinted['focal'] / f - 1) < 0.05
 
 
+@slow
 def test_good_tracks_override_a_wrong_hint(dolly):
     shot, _, _ = dolly
     _, c = _solve(shot, focal_prior=(shot['K'][0, 0] * 1.1, 0.05))
