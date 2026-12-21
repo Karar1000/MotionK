@@ -5,6 +5,8 @@ solver, not the feature tracker (tests that the video front end keeps these numb
 import math
 import numpy as np
 
+from .lens import Lens
+
 
 def look_at(eye, target, up=(0.0, 1.0, 0.0)):
     """OpenCV world->camera rotation for a camera at `eye` looking at `target` (y down in image)."""
@@ -104,20 +106,23 @@ def scene_points(n=1500, seed=0):
 
 
 def make_shot(F=120, fps=24.0, W=1920, H=1080, fov_deg=50.0, move='dolly_pan', shake=True, noise_px=0.3,
-              outlier_frac=0.03, seed=0):
-    """Returns dict: tracks (N,F,2) with nan, K, R_wc (F,3,3), t_wc (F,3), points (N,3), plus the
+              outlier_frac=0.03, seed=0, k1=0.0, k2=0.0):
+    """k1, k2: radial lens distortion (camtrack.lens). fov_deg is that of the same focal length without it.
+    Returns dict: tracks (N,F,2) with nan, lens, K, R_wc (F,3,3), t_wc (F,3), points (N,3), plus the
     intent path and the shake that was added (degrees / mm, camera axes)."""
     rng = np.random.default_rng(seed)
     X = scene_points(seed=seed)
     f = W / (2 * math.tan(math.radians(fov_deg) / 2))
-    K = np.array([[f, 0, W / 2 - 0.5], [0, f, H / 2 - 0.5], [0, 0, 1.0]])
+    lens = Lens(f, W, H, k1, k2)
+    K = lens.K
     path = camera_path(F, fps, move, shake=shake, seed=seed)
     R_wc, t_wc = path['R_wc'], path['t_wc']
     # project; a track lives for a random stretch while its point is in view
     N = len(X)
     Xc = np.einsum('fij,nj->nfi', R_wc, X) + t_wc[None]
-    uv = (Xc[..., :2] / Xc[..., 2:3]) * f + K[:2, 2]
-    inview = (Xc[..., 2] > 0.2) & (uv[..., 0] >= 0) & (uv[..., 0] <= W - 1) & (uv[..., 1] >= 0) & (uv[..., 1] <= H - 1)
+    xn = Xc[..., :2] / Xc[..., 2:3]
+    uv = lens.distort(xn * f + K[:2, 2])
+    inview = (Xc[..., 2] > 0.2) & (np.linalg.norm(xn, axis=-1) < lens.r_max()) & (uv[..., 0] >= 0) & (uv[..., 0] <= W - 1) & (uv[..., 1] >= 0) & (uv[..., 1] <= H - 1)
     tracks = uv + rng.normal(0, noise_px, uv.shape)
     life = np.zeros((N, F), bool)
     for i in range(N):
@@ -136,7 +141,7 @@ def make_shot(F=120, fps=24.0, W=1920, H=1080, fov_deg=50.0, move='dolly_pan', s
         bad_life[i, a:a + int(rng.integers(10, F))] = True
     bad[~bad_life] = np.nan
     tracks = np.concatenate([tracks, bad], 0)
-    return dict(path, tracks=tracks, K=K, W=W, H=H, points=X, n_real=N)
+    return dict(path, tracks=tracks, lens=lens, K=K, W=W, H=H, points=X, n_real=N)
 
 
 def track_error(tracks, R_wc, t_wc, K, min_len=5):
@@ -173,7 +178,7 @@ def track_error(tracks, R_wc, t_wc, K, min_len=5):
 
 def compare(sol, gt):
     """Similarity-align the solved cameras to ground truth, then report rotation error (deg), position
-    error (mm), focal error (%). The world rotation comes from the camera rotations (a near-straight
+    error (mm), focal error (%) and how far apart the two lenses put the same ray (px over the frame). The world rotation comes from the camera rotations (a near-straight
     path of centres can't fix the roll about itself); scale and offset then come from the centres."""
     ok = np.isfinite(sol['t_wc'][:, 0])
     Rs, ts = sol['R_wc'][ok], sol['t_wc'][ok]
@@ -198,7 +203,9 @@ def compare(sol, gt):
         rot.append(math.degrees(math.acos(np.clip((np.trace(Re @ Rg[i].T) - 1) / 2, -1, 1))))
     rot = np.array(rot)
     fg = gt['K'][0, 0]
-    return dict(rot_deg_max=float(rot.max()), rot_deg_median=float(np.median(rot)),
+    true = gt['lens'] if 'lens' in gt else Lens(float(fg), sol['W'], sol['H'])
+    lens_med, lens_max = true.offset_px(sol['lens'] if 'lens' in sol else Lens(sol['focal'], sol['W'], sol['H']))
+    return dict(lens_px_median=lens_med, lens_px_max=lens_max, rot_deg_max=float(rot.max()), rot_deg_median=float(np.median(rot)),
                 pos_mm_max=float(pos.max()), pos_mm_median=float(np.median(pos)),
                 focal_err_pct=float(100 * abs(sol['focal'] - fg) / fg), registered=int(ok.sum()),
                 frames=len(ok), median_px=sol['median_px'], rms_px=sol['rms_px'])

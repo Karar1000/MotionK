@@ -14,6 +14,10 @@ adjustment. The result says how tightly the tracks pin it (focal_sigma_pct).
 If no keyframe pair has parallax, the camera only turns (tripod / nodal pan). The solve is then
 rotations + focal, with points at infinity (directions).
 
+The lens may bend the picture (camtrack.lens): two radial terms are solved along with the focal length,
+and dropped again if the tracks show no need for them. Leaving a real bend out does not show up as a bad
+reprojection error. The focal length silently absorbs it and comes out 15-50% wrong.
+
 Conventions: OpenCV world->camera (x_c = R X + t), square pixels, principal point at the image centre
 (pixel centres at integers, as in motiontrack.camera). Tracks are (N, F, 2) pixels, nan = not visible.
 """
@@ -23,12 +27,10 @@ import cv2
 from scipy.linalg import cho_factor, cho_solve
 from scipy.sparse import csr_matrix
 
+from .lens import Lens
+
 
 # ---------------------------------------------------------------------------------- small helpers
-def K_of(f, W, H):
-    return np.array([[f, 0.0, W / 2 - 0.5], [0.0, f, H / 2 - 0.5], [0.0, 0.0, 1.0]])
-
-
 def focal_of_fov(fov_deg, W):
     return W / (2.0 * math.tan(math.radians(fov_deg) / 2.0))
 
@@ -64,6 +66,7 @@ def _visible(tracks):
 
 
 # ---------------------------------------------------------------------------------- bundle adjustment
+MIN_SCALE = 0.1        # px: the robust loss never gets tighter than this
 CHUNK = 192            # points eliminated together; each group only touches the cameras that see it
 
 
@@ -75,10 +78,11 @@ class _Problem:
     Points are sorted by the frames they span and eliminated in groups, so each group's block is only
     as wide as its span: less work, and memory stays bounded on long shots."""
 
-    def __init__(self, obs_c, obs_p, obs_uv, C, P, W, H, fix_cam, solve_focal, nodal):
-        self.C, self.P, self.nodal, self.solve_focal = C, P, nodal, solve_focal
+    def __init__(self, obs_c, obs_p, obs_uv, C, P, fix_cam, solve, nodal):
+        self.C, self.P, self.nodal = C, P, nodal
         self.nc = 3 if nodal else 6
-        self.centre = np.array([W / 2 - 0.5, H / 2 - 0.5])
+        self.shared = np.where(solve)[0]                        # which of (log f, k1, k2) are unknown
+        self.nk = self.nc * (C - 1)
         obs_c, obs_p = np.asarray(obs_c, int), np.asarray(obs_p, int)
         slot = np.arange(C) - (np.arange(C) > fix_cam)          # free cameras' order; the fixed one has none
         self.free = np.array([c for c in range(C) if c != fix_cam], int)
@@ -107,28 +111,36 @@ class _Problem:
             s = self.os[use]
             s0, s1 = (int(s.min()), int(s.max()) + 1) if len(s) else (0, 0)
             # where each observation's 3 x nc block lands in the group's (points, 3, span) array
-            wide = self.nc * (s1 - s0) + 1
+            wide = self.nc * (s1 - s0) + len(self.shared)
             at = (((self.op[use] - a)[:, None] * 3 + np.arange(3)) * wide)[:, :, None] + \
                 (self.nc * (s - s0))[:, None, None] + np.arange(self.nc)
             self.groups.append((a, b, use, s0, s1))
             self.at.append(at)
 
-    def project(self, R, T, X, f):
+    def project(self, R, T, X, lens):
         RX = (R[self.oc] @ X[self.op][:, :, None])[:, :, 0]
         Xc = RX if self.nodal else RX + T[self.oc]
         z = np.where(np.abs(Xc[:, 2]) < 1e-9, 1e-9, Xc[:, 2])
-        off = f * Xc[:, :2] / z[:, None]
-        return RX, Xc, z, off, off + self.centre - self.uv
+        x = Xc[:, :2] / z[:, None]
+        q = np.sum(x * x, axis=1)
+        off = lens.f * x * (1 + q * (lens.k1 + lens.k2 * q))[:, None]
+        return RX, z, x, q, off, off + lens.centre - self.uv
 
-    def build(self, R, T, X, f, w):
-        """Weighted normal equations. Unknowns: a left rotation update and a translation per free
-        camera, the points, and log focal."""
-        nc, nk = self.nc, self.nc * (self.C - 1)
-        n, G = len(self.oc), nk + 1
-        RX, Xc, z, off, r = self.project(R, T, X, f)
-        dp = np.zeros((n, 2, 3))                                 # d(pixel)/d(camera-space point)
-        dp[:, 0, 0] = dp[:, 1, 1] = f / z
-        dp[:, :, 2] = -off / z[:, None]
+    def build(self, R, T, X, lens, w, bow=None):
+        """Weighted normal equations. w: the loss's slope per observation; bow: how fast that slope falls
+        along the residual (second-order term, Triggs), so the step is near-Newton. Unknowns: a left rotation update and a translation per free
+        camera, the points, and the shared lens values (log focal, k1, k2)."""
+        nc, nk, ns = self.nc, self.nk, len(self.shared)
+        n, G = len(self.oc), nk + ns
+        f, k1, k2 = lens.f, lens.k1, lens.k2
+        RX, z, x, q, off, r = self.project(R, T, X, lens)
+        bend = 1 + q * (k1 + k2 * q)
+        Dx = f * (2 * k1 + 4 * k2 * q)[:, None, None] * x[:, :, None] * x[:, None, :]     # d(pixel)/d(x, y)
+        Dx[:, 0, 0] += f * bend
+        Dx[:, 1, 1] += f * bend
+        dp = np.empty((n, 2, 3))                                 # d(pixel)/d(camera-space point)
+        dp[:, :, :2] = Dx / z[:, None, None]
+        dp[:, :, 2] = -np.sum(Dx * x[:, None, :], axis=2) / z[:, None]
         A = np.empty((n, 2, nc))                                 # d(exp(w) R X)/dw = -[R X]x
         A[:, :, 0] = dp[:, :, 2] * RX[:, 1:2] - dp[:, :, 1] * RX[:, 2:3]
         A[:, :, 1] = dp[:, :, 0] * RX[:, 2:3] - dp[:, :, 2] * RX[:, 0:1]
@@ -136,20 +148,29 @@ class _Problem:
         if not self.nodal:
             A[:, :, 3:] = dp
         B = dp @ R[self.oc]
-        wr = r * w[:, None]
-        wAt, wBt = (A * w[:, None, None]).transpose(0, 2, 1), (B * w[:, None, None]).transpose(0, 2, 1)
+        S = np.stack([off, f * x * q[:, None], f * x * (q * q)[:, None]], 2)[:, :, self.shared]
+
+        def weighted(J):
+            out = J * w[:, None, None]
+            if bow is not None:
+                out -= (bow[:, None] * r)[:, :, None] * (r[:, None, :] @ J)
+            return out.transpose(0, 2, 1)
+
+        wAt, wBt, wSt = weighted(A), weighted(B), weighted(S)
+        wr = (r * w[:, None])[:, None, :]
         AtA = (self.sum_c @ (wAt @ A).reshape(n, -1)).reshape(-1, nc, nc)
-        AtF = self.sum_c @ (wAt @ off[:, :, None])[:, :, 0]
+        AtS = (self.sum_c @ (wAt @ S).reshape(n, nc * ns)).reshape(nk, ns)
         H, g = np.zeros((G, G)), np.zeros(G)
         for c in range(self.C - 1):
-            s = slice(nc * c, nc * c + nc)
-            H[s, s] = AtA[c]
-            H[s, -1] = H[-1, s] = AtF[c]
-        g[:nk] = (self.sum_c @ (wAt @ r[:, :, None])[:, :, 0]).ravel()
-        H[-1, -1], g[-1] = float((w[:, None] * off * off).sum()), float((wr * off).sum())
+            i = slice(nc * c, nc * c + nc)
+            H[i, i] = AtA[c]
+        H[:nk, nk:], H[nk:, :nk] = AtS, AtS.T
+        H[nk:, nk:] = (wSt @ S).sum(0)
+        g[:nk] = (self.sum_c @ (wr @ A)[:, 0]).ravel()
+        g[nk:] = (wr @ S)[:, 0].sum(0)
         V = (self.sum_p @ (wBt @ B).reshape(n, -1)).reshape(-1, 3, 3)
-        b = self.sum_p @ (wBt @ r[:, :, None])[:, :, 0]
-        ef = self.sum_p @ (wBt @ off[:, :, None])[:, :, 0]
+        b = self.sum_p @ (wr @ B)[:, 0]
+        BtS = (self.sum_p @ (wBt @ S).reshape(n, 3 * ns)).reshape(self.P, 3, ns)
         if self.nodal:                                           # directions are scale-free: hold length at 1
             ln = np.linalg.norm(X, axis=1, keepdims=True)
             u = X / ln
@@ -158,108 +179,128 @@ class _Problem:
         BtA = wBt @ A
         E = []
         for (a, b_, use, s0, s1), at in zip(self.groups, self.at):
-            e = np.zeros((b_ - a, 3, nc * (s1 - s0) + 1))
+            span = nc * (s1 - s0)
+            e = np.zeros((b_ - a, 3, span + ns))
             e.ravel()[at] = BtA[use]
-            e[:, :, -1] = ef[a:b_]
+            e[:, :, span:] = BtS[a:b_]
             E.append(e)
         self.H, self.g, self.V, self.b, self.E = H, g, V, b, E
-        self.parts = (A, B, off, r, w)
+        self.parts = (A, S, r, w)
 
-    def add_focal_prior(self, dlog, weight):
-        self.H[-1, -1] += weight
-        self.g[-1] += weight * dlog
+    def add_prior(self, off, weight):
+        """Soft hints on the shared values: their distance from the hint, and the weight, per value."""
+        i = self.nk + np.arange(len(self.shared))
+        self.H[i, i] += weight
+        self.g[i] += weight * off
 
     def _cols(self, s0, s1):
-        return np.r_[np.arange(self.nc * s0, self.nc * s1), len(self.g) - 1]
+        return np.r_[np.arange(self.nc * s0, self.nc * s1), np.arange(self.nk, len(self.g))]
 
     def reduce(self, lam):
-        """Reduced camera + focal system (S, rhs gradient) with damping lam, and V^-1."""
+        """Reduced camera + lens system (S, rhs gradient) with damping lam, and V^-1."""
         eye = np.eye(3)
         Vd = self.V + (lam * np.einsum('pii->pi', self.V) + 1e-12)[:, :, None] * eye
         Vi = np.linalg.inv(Vd)
-        S, gr = self.H.copy(), self.g.copy()
+        S, gr, nk = self.H.copy(), self.g.copy(), self.nk
         S[np.diag_indices(len(S))] += lam * np.diag(self.H) + 1e-12
         for (a, b_, _, s0, s1), e in zip(self.groups, self.E):
             Y = Vi[a:b_] @ e
             k = e.shape[2]
             M = e.reshape(-1, k).T @ Y.reshape(-1, k)
             q = Y.reshape(-1, k).T @ self.b[a:b_].ravel()
-            i = self.nc * s0
-            j = i + k - 1
-            S[i:j, i:j] -= M[:-1, :-1]
-            S[i:j, -1] -= M[:-1, -1]
-            S[-1, i:j] -= M[-1, :-1]
-            S[-1, -1] -= M[-1, -1]
-            gr[i:j] -= q[:-1]
-            gr[-1] -= q[-1]
+            i, j, m = self.nc * s0, self.nc * s1, self.nc * (s1 - s0)
+            S[i:j, i:j] -= M[:m, :m]
+            S[i:j, nk:] -= M[:m, m:]
+            S[nk:, i:j] -= M[m:, :m]
+            S[nk:, nk:] -= M[m:, m:]
+            gr[i:j] -= q[:m]
+            gr[nk:] -= q[m:]
         return S, gr, Vi
 
     def step(self, lam):
         S, gr, Vi = self.reduce(lam)
-        d = np.zeros(len(gr))
-        k = len(gr) if self.solve_focal else len(gr) - 1
-        d[:k] = -cho_solve(cho_factor(S[:k, :k], lower=True, check_finite=False), gr[:k], check_finite=False)
+        d = -cho_solve(cho_factor(S, lower=True, check_finite=False), gr, check_finite=False)
         rhs = self.b.copy()
         for (a, b_, _, s0, s1), e in zip(self.groups, self.E):
             rhs[a:b_] += e @ d[self._cols(s0, s1)]
         return d, -np.einsum('pij,pj->pi', Vi, rhs)
 
-    def focal_sigma(self):
-        """Standard error of log focal from how much each track pulls on it (cluster-robust "sandwich"
-        estimate, one cluster per track). Errors along one track are not independent: a drifting track is
-        wrong the same way for many frames, and counting its frames separately makes the plain
-        covariance several times too confident."""
+    def shared_sigma(self):
+        """Standard error of log focal, k1 and k2 (nan where held) from how much each track pulls on them
+        (cluster-robust "sandwich" estimate, one cluster per track). Errors along one track are not
+        independent: a drifting track is wrong the same way for many frames, and counting its frames
+        separately makes the plain covariance several times too confident."""
         S, _, Vi = self.reduce(1e-10)
         sc = 1.0 / np.sqrt(np.maximum(np.diag(S), 1e-30))
-        e = np.zeros(len(S))
-        e[-1] = 1.0
-        v = sc * np.linalg.lstsq(S * sc[:, None] * sc[None], sc * e, rcond=1e-12)[0]
-        A, B, off, r, w = self.parts
-        vc = v[:-1].reshape(-1, self.nc)[self.os] * (~self.held)[:, None]
-        pull = self.sum_p @ (w * np.einsum('nk,nk->n', np.einsum('nki,ni->nk', A, vc) + off * v[-1], r))
-        Ev = np.zeros((self.P, 3))
-        for (a, b_, _, s0, s1), g_ in zip(self.groups, self.E):
-            Ev[a:b_] = g_ @ v[self._cols(s0, s1)]
-        pull = pull - np.einsum('pi,pij,pj->p', self.b, Vi, Ev)
-        return float(np.sqrt(np.sum(pull ** 2)))
+        e = np.zeros((len(S), len(self.shared)))
+        e[self.nk + np.arange(len(self.shared)), np.arange(len(self.shared))] = 1.0
+        v = sc[:, None] * np.linalg.lstsq(S * sc[:, None] * sc[None], sc[:, None] * e, rcond=1e-12)[0]
+        A, Sd, r, w = self.parts
+        out = np.full(3, np.nan)
+        for j, which in enumerate(self.shared):
+            vj = v[:, j]
+            vc = vj[:self.nk].reshape(-1, self.nc)[self.os] * (~self.held)[:, None]
+            move = np.einsum('nki,ni->nk', A, vc) + Sd @ vj[self.nk:]
+            pull = self.sum_p @ (w * np.einsum('nk,nk->n', move, r))
+            Ev = np.zeros((self.P, 3))
+            for (a, b_, _, s0, s1), g_ in zip(self.groups, self.E):
+                Ev[a:b_] = g_ @ vj[self._cols(s0, s1)]
+            pull = pull - np.einsum('pi,pij,pj->p', self.b, Vi, Ev)
+            out[which] = float(np.sqrt(np.sum(pull ** 2)))
+        return out
 
 
-def bundle_adjust(R, T, X, f, obs_c, obs_p, obs_uv, W, H, fix_cam=0, solve_focal=True, nodal=False,
-                  f_scale=1.0, max_iter=50, tol=1e-6, focal_prior=None):
-    """Robust (Cauchy, f_scale px) bundle adjustment of cameras, points and focal length by
-    Levenberg-Marquardt with an exact step.
-    R (C,3,3), T (C,3) world->camera (T ignored when nodal), X (P,3) points (directions when nodal), f
-    focal px. Observations: camera index, point index, pixel (n,2). Camera `fix_cam` is held (gauge).
-    focal_prior: optional (f0, sigma_log), a soft prior on log focal weighed against the measured noise.
-    Returns dict(R, T, X, f, err (per observation, px), focal_sigma (of log focal, from the tracks alone;
-    None if held), iters)."""
-    pr = _Problem(obs_c, obs_p, obs_uv, len(R), len(X), W, H, fix_cam, solve_focal, nodal)
-    R, T, X, f = np.array(R, float), np.array(T, float), np.array(X, float)[pr.order], float(f)
-    prior = focal_prior if solve_focal else None
+def bundle_adjust(R, T, X, lens, obs_c, obs_p, obs_uv, fix_cam=0, solve=(True, False, False), nodal=False,
+                  f_scale=1.0, max_iter=50, tol=1e-6, prior=None, fine=False):
+    """Robust (Cauchy, f_scale px) bundle adjustment of cameras, points and lens by Levenberg-Marquardt
+    with an exact step.
+    R (C,3,3), T (C,3) world->camera (T ignored when nodal), X (P,3) points (directions when nodal), lens
+    a Lens. Observations: camera index, point index, pixel (n,2) as filmed. Camera `fix_cam` is held (gauge).
+    fine: for the final solve, tighten the loss below f_scale to what the measured noise calls for (2.4
+    sigma, the usual tuning). Tracks from sharp video are good to 0.05 px, and there a track that has drifted
+    by half a pixel must not count like a good one. From a rough start this only slows things down.
+    solve: which of focal, k1, k2 are unknown. prior: optional soft hints for (log f, k1, k2), as (means
+    (3,), sigmas (3,)) with an infinite sigma for no hint, weighed against the measured noise.
+    Returns dict(R, T, X, lens, err (per observation, px), sigma (of log f, k1, k2, from the tracks alone; nan
+    where held), scale (of the final robust loss, px), noise (variance, px^2), iters)."""
+    pr = _Problem(obs_c, obs_p, obs_uv, len(R), len(X), fix_cam, solve, nodal)
+    R, T, X = np.array(R, float), np.array(T, float), np.array(X, float)[pr.order]
+    mean, inv2 = np.zeros(3), np.zeros(3)
+    if prior is not None:
+        mean, inv2 = np.asarray(prior[0], float), 1.0 / np.asarray(prior[1], float) ** 2
+    mean, inv2 = mean[pr.shared], inv2[pr.shared]
 
-    def sq(R_, T_, X_, f_):
-        return np.sum(pr.project(R_, T_, X_, f_)[4] ** 2, axis=1)
+    def off_hint(ln):
+        return np.array([math.log(ln.f), ln.k1, ln.k2])[pr.shared] - mean
 
-    def cost(e2_, X_, f_, s, pw):
+    def moved(ln, d):
+        full = np.zeros(3)
+        full[pr.shared] = d
+        return ln.with_(f=ln.f * math.exp(min(0.3, max(-0.3, full[0]))), k1=ln.k1 + full[1], k2=ln.k2 + full[2])
+
+    def sq(R_, T_, X_, ln):
+        return np.sum(pr.project(R_, T_, X_, ln)[5] ** 2, axis=1)
+
+    def cost(e2_, X_, ln, s, noise):
         c = float((s * s * np.log1p(e2_ / (s * s))).sum())
         if nodal:
             c += float(((np.linalg.norm(X_, axis=1) - 1.0) ** 2).sum())
-        return c + (pw * math.log(f_ / prior[0]) ** 2 if prior else 0.0)
+        return c + float((noise * inv2 * off_hint(ln) ** 2).sum())
 
-    e2 = sq(R, T, X, f)
+    e2 = sq(R, T, X, lens)
     iters = 0
     # graduated robustness: a wide loss first (from a bad start every residual sits in the flat part of
-    # a tight robust loss), then down to f_scale px
-    s = max(f_scale, 2.0 * math.sqrt(np.median(e2)))
+    # a tight robust loss), down to f_scale px
+    floor = lambda: min(f_scale, max(MIN_SCALE, 2.4 * math.sqrt(np.median(e2) / 1.386))) if fine else f_scale
+    s = max(floor(), 2.0 * math.sqrt(np.median(e2)))
     while True:
-        # prior weight = noise variance / sigma^2 (a Rayleigh median is 1.177 sigma)
-        pw = max(float(np.median(e2)) / 1.386, 1e-4) / prior[1] ** 2 if prior else 0.0
-        lam, c0 = 1e-4, cost(e2, X, f, s, pw)
-        last = s <= f_scale
+        noise = max(float(np.median(e2)) / 1.386, 1e-4)         # variance: a Rayleigh median is 1.177 sigma
+        last = s <= floor() * 1.05
+        lam, c0 = 1e-4, cost(e2, X, lens, s, noise)
         for _ in range(max_iter):
-            pr.build(R, T, X, f, 1.0 / (1.0 + e2 / (s * s)))
-            if prior:
-                pr.add_focal_prior(math.log(f / prior[0]), pw)
+            w = 1.0 / (1.0 + e2 / (s * s))
+            pr.build(R, T, X, lens, w, np.minimum(2.0 * w * w / (s * s), 0.9 * w / np.maximum(e2, 1e-12)))
+            pr.add_prior(off_hint(lens), noise * inv2)
             iters += 1
             gain = 0.0
             for _try in range(10):
@@ -268,17 +309,17 @@ def bundle_adjust(R, T, X, f, obs_c, obs_p, obs_uv, W, H, fix_cam=0, solve_focal
                 except np.linalg.LinAlgError:
                     lam = max(lam * 10.0, 1e-8)
                     continue
-                cd = d[:-1].reshape(-1, pr.nc)
+                cd = d[:pr.nk].reshape(-1, pr.nc)
                 R1, T1 = R.copy(), T.copy()
                 R1[pr.free] = rotmats(cd[:, :3]) @ R[pr.free]
                 if not nodal:
                     T1[pr.free] += cd[:, 3:]
-                X1, f1 = X + dx, f * math.exp(min(0.3, max(-0.3, d[-1])))
-                e21 = sq(R1, T1, X1, f1)
-                c1 = cost(e21, X1, f1, s, pw)
+                X1, lens1 = X + dx, moved(lens, d[pr.nk:])
+                e21 = sq(R1, T1, X1, lens1)
+                c1 = cost(e21, X1, lens1, s, noise)
                 if np.isfinite(c1) and c1 < c0:
                     gain = (c0 - c1) / c0
-                    R, T, X, f, e2, c0 = R1, T1, X1, f1, e21, c1
+                    R, T, X, lens, e2, c0 = R1, T1, X1, lens1, e21, c1
                     lam = max(lam / 10.0, 1e-10)
                     break
                 lam = max(lam * 10.0, 1e-8)
@@ -286,14 +327,15 @@ def bundle_adjust(R, T, X, f, obs_c, obs_p, obs_uv, W, H, fix_cam=0, solve_focal
                 break
         if last:
             break
-        s = max(f_scale, min(s / 3.0, 2.0 * math.sqrt(np.median(e2))))
-    sig = None
-    if solve_focal:
-        pr.build(R, T, X, f, 1.0 / (1.0 + e2 / (s * s)))
-        sig = pr.focal_sigma()
+        s = max(floor(), min(s / 3.0, 2.0 * math.sqrt(np.median(e2))))
+    sig = np.full(3, np.nan)
+    if len(pr.shared):
+        pr.build(R, T, X, lens, 1.0 / (1.0 + e2 / (s * s)))
+        sig = pr.shared_sigma()
     X_out = np.empty_like(X)
     X_out[pr.order] = X
-    return dict(R=R, T=T, X=X_out, f=f, err=np.sqrt(e2)[pr.back], focal_sigma=sig, iters=iters)
+    noise = max(float(np.median(e2)) / 1.386, 1e-4)
+    return dict(R=R, T=T, X=X_out, lens=lens, err=np.sqrt(e2)[pr.back], sigma=sig, scale=s, noise=noise, iters=iters)
 
 
 # ---------------------------------------------------------------------------------- geometry pieces
@@ -394,22 +436,29 @@ def _best_pair(tracks, vis, ks, cap_px=12.0):
 
 
 # ---------------------------------------------------------------------------------- free-moving camera
-def _reconstruct(tracks, vis, frames, pair, f, W, H, solve_focal=True, log=None, outlier_px=3.0, prior=None):
+def _flat(tracks, vis, lens):
+    """The visible observations as a perfect lens would have seen them."""
+    if lens.perfect:
+        return tracks
+    out = np.full_like(tracks, np.nan)
+    out[vis] = lens.undistort(tracks[vis])
+    return out
+
+
+def _reconstruct(tracks, vis, frames, pair, lens, solve, prior=None, log=None, outlier_px=3.0):
     """Incremental reconstruction over `frames` (sorted indices), starting from `pair`. Inliers are
-    chosen again after every bundle adjustment. Returns dict(R, T, X {pt: xyz}, f, score, n_frames, vis
-    (observations kept)) or None."""
+    chosen again after every bundle adjustment. Returns dict(R, T, X {pt: xyz}, lens, score, median,
+    n_frames, vis (observations kept)) or None."""
     vis0, vis = vis, vis.copy()
-    Kf = K_of(f, W, H)
+    flat = _flat(tracks, vis0, lens)
     a, b = pair
-    m = vis[:, a] & vis[:, b]
-    ids = np.where(m)[0]
-    p, q = tracks[ids, a].astype(np.float64), tracks[ids, b].astype(np.float64)
-    E, inl = cv2.findEssentialMat(p, q, Kf, method=cv2.RANSAC, prob=0.9999, threshold=1.0)
+    ids = np.where(vis[:, a] & vis[:, b])[0]
+    E, inl = cv2.findEssentialMat(flat[ids, a], flat[ids, b], lens.K, method=cv2.RANSAC, prob=0.9999, threshold=1.0)
     if E is None or E.shape != (3, 3):
         return None
-    _, R, t, inl2 = cv2.recoverPose(E, p, q, Kf, mask=inl.copy())
+    _, R, t, inl2 = cv2.recoverPose(E, flat[ids, a], flat[ids, b], lens.K, mask=inl.copy())
     Rs, Ts = {a: np.eye(3), b: R}, {a: np.zeros(3), b: t.ravel()}
-    Xs = _triangulate(tracks, vis, Rs, Ts, Kf, [a, b], ids[inl2.ravel() > 0], min_angle_deg=0.5)
+    Xs = _triangulate(flat, vis, Rs, Ts, lens.K, [a, b], ids[inl2.ravel() > 0], min_angle_deg=0.5)
     if len(Xs) < 20:
         return None
     reg = [a, b]
@@ -417,49 +466,59 @@ def _reconstruct(tracks, vis, frames, pair, f, W, H, solve_focal=True, log=None,
     added = 0
     while todo:
         # next frame: the unregistered one sharing most triangulated points
-        counts = [(sum(1 for i in Xs if vis[i, c]), c) for c in todo]
-        cnt, c = max(counts)
-        if cnt < 12:
+        have = vis[sorted(Xs)]
+        c = max(todo, key=lambda c_: (int(have[:, c_].sum()), c_))
+        if have[:, c].sum() < 12:
             break
         near = min(reg, key=lambda r_: abs(r_ - c))
-        res = _register(tracks, vis, Xs, c, Kf, guess=(Rs[near], Ts[near]))
+        res = _register(flat, vis, Xs, c, lens.K, guess=(Rs[near], Ts[near]))
         todo.remove(c)
         if res is None:
             continue
         Rs[c], Ts[c] = res[0], res[1]
         reg.append(c)
         added += 1
-        new = [i for i in range(len(tracks)) if i not in Xs and vis[i, c]]
-        Xs.update(_triangulate(tracks, vis, Rs, Ts, Kf, sorted(reg), new))
+        new = [i for i in np.where(vis[:, c])[0].tolist() if i not in Xs]
+        Xs.update(_triangulate(flat, vis, Rs, Ts, lens.K, sorted(reg), new))
         if added % 4 == 0 or not todo:
-            Rs, Ts, Xs, f, _ = _adjust(tracks, vis, Rs, Ts, Xs, f, W, H, a, solve_focal, prior=prior, tol=1e-4)
-            _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, f, W, H, outlier_px)
-            Kf = K_of(f, W, H)
-    score = robust_score(tracks, vis0, Rs, Ts, Xs, f, W, H)
+            r = _adjust(tracks, vis, Rs, Ts, Xs, lens, a, solve, prior=prior, tol=1e-4)
+            Rs, Ts, Xs, lens = r['R'], r['T'], r['X'], r['lens']
+            _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, lens, outlier_px)
+            flat = _flat(tracks, vis0, lens)
+    return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, False, frames, log)
+
+
+def _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, nodal, frames, log):
+    e = _obs_errors(tracks, vis0, Rs, Ts, Xs, lens, nodal)[2]
+    med = float(np.median(e)) if len(e) else 1e9
+    score = robust_score(e)
     if log:
-        log(f'    f={f:8.1f}px  frames {len(Rs)}/{len(frames)}  points {len(Xs)}  score {score:.3f}px')
-    return dict(R=Rs, T=Ts, X=Xs, f=f, score=score, n_frames=len(Rs), vis=vis)
+        log(f'    {"tripod" if nodal else "moving"}: f={lens.f:.1f}px k=({lens.k1:+.4f}, {lens.k2:+.4f})  '
+            f'frames {len(Rs)}/{len(frames)}  points {len(Xs)}  median {med:.3f}px  score {score:.3f}px')
+    return dict(R=Rs, T=Ts, X=Xs, lens=lens, score=score, median=med, n_frames=len(Rs), vis=vis, nodal=nodal)
 
 
-def _adjust(tracks, vis, Rs, Ts, Xs, f, W, H, fix, solve_focal, nodal=False, prior=None, **kw):
-    """Bundle-adjust the registered frames and points (dicts by frame / track). Returns Rs, Ts, Xs, f, sigma."""
+def _adjust(tracks, vis, Rs, Ts, Xs, lens, fix, solve, nodal=False, prior=None, **kw):
+    """Bundle-adjust the registered frames and points (dicts by frame / track): bundle_adjust's result
+    with R, T, X as such dicts again."""
     cams, pts = np.array(sorted(Rs)), np.array(sorted(Xs))
-    if not len(pts):
-        return Rs, Ts, Xs, f, None
     pi, ci = np.nonzero(vis[np.ix_(pts, cams)])
     if len(np.unique(pi)) < len(pts):                            # a point nobody sees any more
         pts = pts[np.unique(pi)]
         pi, ci = np.nonzero(vis[np.ix_(pts, cams)])
-    r = bundle_adjust([Rs[c] for c in cams], [Ts[c] for c in cams], [Xs[p] for p in pts], f, ci, pi,
-                      tracks[pts[pi], cams[ci]], W, H, fix_cam=int(np.searchsorted(cams, fix)),
-                      solve_focal=solve_focal, nodal=nodal, focal_prior=prior, **kw)
-    return ({c: r['R'][k] for k, c in enumerate(cams.tolist())}, {c: r['T'][k] for k, c in enumerate(cams.tolist())},
-            {p: r['X'][k] for k, p in enumerate(pts.tolist())}, r['f'], r['focal_sigma'])
+    r = bundle_adjust([Rs[c] for c in cams], [Ts[c] for c in cams], [Xs[p] for p in pts], lens, ci, pi,
+                      tracks[pts[pi], cams[ci]], fix_cam=int(np.searchsorted(cams, fix)), solve=solve,
+                      nodal=nodal, prior=prior, **kw)
+    r['R'] = {c: r['R'][k] for k, c in enumerate(cams.tolist())}
+    r['T'] = {c: r['T'][k] for k, c in enumerate(cams.tolist())}
+    r['X'] = {p: r['X'][k] for k, p in enumerate(pts.tolist())}
+    return r
 
 
-def _obs_errors(tracks, vis, Rs, Ts, Xs, f, W, H, nodal=False):
+def _obs_errors(tracks, vis, Rs, Ts, Xs, lens, nodal=False):
     """Reprojection error of every visible observation of the points in Xs over the registered frames.
-    Returns (track index, frame, px) arrays; a point behind the camera counts as 1e9 px."""
+    Returns (track index, frame, px) arrays; a point behind the camera, or past the edge of what the
+    lens model covers, counts as 1e9 px."""
     if not Xs or not Rs:
         return np.zeros(0, int), np.zeros(0, int), np.zeros(0)
     cams, pts = np.array(sorted(Rs)), np.array(sorted(Xs))
@@ -467,20 +526,20 @@ def _obs_errors(tracks, vis, Rs, Ts, Xs, f, W, H, nodal=False):
     T = np.zeros((len(cams), 3)) if nodal else np.array([Ts[c] for c in cams])
     X = np.array([Xs[p] for p in pts])
     pi, ci = np.nonzero(vis[np.ix_(pts, cams)])
-    Xc = np.einsum('nij,nj->ni', R[ci], X[pi]) + T[ci]
+    Xc = (R[ci] @ X[pi][:, :, None])[:, :, 0] + T[ci]
     z = Xc[:, 2]
-    uv = f * Xc[:, :2] / np.where(np.abs(z) < 1e-12, 1e-12, z)[:, None] + [W / 2 - 0.5, H / 2 - 0.5]
-    e = np.linalg.norm(uv - tracks[pts[pi], cams[ci]], axis=1)
-    e[z <= 0] = 1e9
+    x = Xc[:, :2] / np.where(np.abs(z) < 1e-12, 1e-12, z)[:, None]
+    e = np.linalg.norm(lens.distort(lens.centre + lens.f * x) - tracks[pts[pi], cams[ci]], axis=1)
+    e[(z <= 0) | (np.linalg.norm(x, axis=1) > lens.r_max())] = 1e9
     return pts[pi], cams[ci], e
 
 
-def _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, f, W, H, px, nodal=False):
+def _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, lens, px, nodal=False):
     """Decide the inliers again from ALL observations, as the solve now stands: drop those more than `px`
-    off, and take back the ones that fit after all (an observation judged while the focal length was still
-    wrong deserves a second look). Points left with fewer than two observations go. Changes vis and Xs in
+    off, and take back the ones that fit after all (an observation judged while the lens was still wrong
+    deserves a second look). Points left with fewer than two observations go. Changes vis and Xs in
     place; returns how many observations changed side."""
-    p, c, e = _obs_errors(tracks, vis_all, Rs, Ts, Xs, f, W, H, nodal)
+    p, c, e = _obs_errors(tracks, vis_all, Rs, Ts, Xs, lens, nodal)
     ok = e <= px
     changed = int((vis[p, c] != ok).sum())
     vis[p, c] = ok
@@ -490,11 +549,21 @@ def _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, f, W, H, px, nodal=False):
     return changed
 
 
-def robust_score(tracks, vis_all, Rs, Ts, Xs, f, W, H, nodal=False, clip_px=2.0):
-    """Truncated reprojection rms over every observation of the triangulated points, outliers included
-    (MSAC-style): a bad track counts, but at most clip_px per frame. Comparable between solves."""
-    e = _obs_errors(tracks, vis_all, Rs, Ts, Xs, f, W, H, nodal)[2]
-    return float(np.sqrt(np.mean(np.minimum(e, clip_px) ** 2))) if len(e) else 1e9
+def _weak_frames(tracks, vis_all, Rs, Ts, Xs, lens, px, nodal, fix, least=10):
+    """Frames whose pose should not be trusted: fewer than `least` observations fit it, or most of the good
+    points (those that fit in most of their frames) do not fit in this one."""
+    p, c, e = _obs_errors(tracks, vis_all, Rs, Ts, Xs, lens, nodal)
+    good = np.bincount(p, e <= px, len(tracks)) > 0.5 * np.bincount(p, minlength=len(tracks))
+    c, e = c[good[p]], e[good[p]]
+    n = max(Rs) + 1
+    seen, fit = np.bincount(c, minlength=n), np.bincount(c[e <= px], minlength=n)
+    return [k for k in Rs if k != fix and (fit[k] < least or fit[k] < 0.5 * seen[k])]
+
+
+def robust_score(err, clip_px=2.0):
+    """Truncated reprojection rms over every observation, outliers included (MSAC-style): a bad track
+    counts, but at most clip_px per frame. Comparable between solves."""
+    return float(np.sqrt(np.mean(np.minimum(err, clip_px) ** 2))) if len(err) else 1e9
 
 
 # ---------------------------------------------------------------------------------- tripod camera
@@ -504,9 +573,48 @@ def _rot_from_h(Hm, Kf):
     return _so3(M)
 
 
-def _reconstruct_nodal(tracks, vis, frames, f, W, H, solve_focal=True, log=None, outlier_px=3.0, prior=None):
-    Kf = K_of(f, W, H)
-    Ki = np.linalg.inv(Kf)
+def _directions(flat, vis, Rs, lens, pts):
+    """A unit direction per point, from the first registered frame that sees it."""
+    Ki, out = np.linalg.inv(lens.K), {}
+    cams = np.array(sorted(Rs))
+    for p in pts:
+        fs = cams[vis[p, cams]]
+        if len(fs) >= 2:
+            d = Rs[fs[0]].T @ (Ki @ np.r_[flat[p, fs[0]], 1.0])
+            out[p] = d / np.linalg.norm(d)
+    return out
+
+
+def _register_nodal(flat, vis, Xs, c, lens, guess, near):
+    """Rotation of frame c from the directions already solved: robust alignment of its rays to them. A
+    homography from the neighbouring frame only starts it off. On a long lens that alone is several
+    pixels out, enough to make every track in the frame look like an outlier."""
+    ids = np.array([i for i in Xs if vis[i, c]], int)
+    if len(ids) < 10:
+        return None
+    X = np.array([Xs[i] for i in ids])
+    X = X / np.linalg.norm(X, axis=1, keepdims=True)
+    ray = np.c_[(flat[ids, c] - lens.centre) / lens.f, np.ones(len(ids))]
+    ray /= np.linalg.norm(ray, axis=1, keepdims=True)
+    R = guess
+    m = vis[:, near] & vis[:, c]
+    if m.sum() >= 12:
+        Hm, _ = cv2.findHomography(flat[m, near], flat[m, c], cv2.RANSAC, 2.0)
+        if Hm is not None:
+            R = _rot_from_h(Hm, lens.K) @ guess
+    for _ in range(30):
+        e = np.linalg.norm(ray - X @ R.T, axis=1) * lens.f
+        s = max(1.0, 2.0 * float(np.median(e)))
+        R1 = _so3((ray / (1 + (e / s) ** 2)[:, None]).T @ X)
+        done = np.abs(R1 - R).max() < 1e-9
+        R = R1
+        if done:
+            break
+    return R
+
+
+def _reconstruct_nodal(tracks, vis, frames, lens, solve, prior=None, log=None, outlier_px=3.0):
+    flat = _flat(tracks, vis, lens)
     # start at the keyframe with the most tracks and chain outward both ways: a sparse first frame must
     # not decide whether the shot solves
     k0 = int(np.argmax(vis[:, frames].sum(0)))
@@ -518,32 +626,49 @@ def _reconstruct_nodal(tracks, vis, frames, f, W, H, solve_focal=True, log=None,
             m = vis[:, prev] & vis[:, c]
             if m.sum() < 12:
                 continue
-            Hm, _ = cv2.findHomography(tracks[m, prev], tracks[m, c], cv2.RANSAC, 2.0)
+            Hm, _ = cv2.findHomography(flat[m, prev], flat[m, c], cv2.RANSAC, 2.0)
             if Hm is None:
                 continue
-            Rs[c] = _rot_from_h(Hm, Kf) @ Rs[prev]
+            Rs[c] = _rot_from_h(Hm, lens.K) @ Rs[prev]
             Ts[c] = np.zeros(3)
             prev = c
-    Xs = {}
-    for p in range(len(tracks)):
-        fs = [c for c in Rs if vis[p, c]]
-        if len(fs) >= 2:
-            d = Rs[fs[0]].T @ (Ki @ np.r_[tracks[p, fs[0]], 1.0])
-            Xs[p] = d / np.linalg.norm(d)
+    if len(Rs) < 2:
+        return None
+    Xs = _directions(flat, vis, Rs, lens, range(len(tracks)))
     vis0, vis = vis, vis.copy()
     for _ in range(2):
-        Rs, Ts, Xs, f, _ = _adjust(tracks, vis, Rs, Ts, Xs, f, W, H, a, solve_focal, nodal=True, prior=prior, tol=1e-4)
-        _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, f, W, H, outlier_px, nodal=True)
-    score = robust_score(tracks, vis0, Rs, Ts, Xs, f, W, H, nodal=True)
-    if log:
-        log(f'    nodal f={f:8.1f}px  frames {len(Rs)}/{len(frames)}  score {score:.3f}px')
-    return dict(R=Rs, T=Ts, X=Xs, f=f, score=score, n_frames=len(Rs), vis=vis)
+        r = _adjust(tracks, vis, Rs, Ts, Xs, lens, a, solve, nodal=True, prior=prior, tol=1e-4)
+        Rs, Ts, Xs, lens = r['R'], r['T'], r['X'], r['lens']
+        _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, lens, outlier_px, nodal=True)
+    return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, True, frames, log)
+
+
+def _lens_terms(tracks, rec, solve, prior, log):
+    """How many distortion terms the tracks really ask for: the fewest whose fit is not clearly worse
+    (BIC, with the number of tracks as the sample size and a track's frames counted as one voice)."""
+    fix = min(rec['R'])
+    args = (tracks, rec['vis'], rec['R'], rec['T'], rec['X'])
+    best = _adjust(*args, rec['lens'], fix, solve, nodal=rec['nodal'], prior=prior, tol=1e-5, fine=True)
+    per_track = len(best['err']) / max(1, len(best['X']))
+    s2 = best['scale'] ** 2
+    cost = lambda r: float(np.sum(s2 * np.log1p(r['err'] ** 2 / s2)))
+    for terms in (0, 1):
+        ln = rec['lens'].with_(k1=rec['lens'].k1 if terms else 0.0, k2=0.0)
+        mask = (solve[0], terms > 0, False)
+        r = _adjust(*args, ln, fix, mask, nodal=rec['nodal'], prior=prior, tol=1e-5, fine=True, max_iter=40)
+        worse = (cost(r) - cost(best)) / best['noise'] / per_track
+        if log:
+            log(f'    lens with {terms} distortion term(s): {worse:.1f} worse (allowed {(2 - terms) * math.log(len(best["X"])):.1f})')
+        if worse < (2 - terms) * math.log(len(best['X'])):
+            return mask, r
+    return solve, best
 
 
 # ---------------------------------------------------------------------------------- public entry point
 
 START_FOVS = (55.0, 35.0, 85.0)      # focal unknown: solved from the first; the others only if that fails
 MEASURED_BELOW = 0.02                # focal known to better than 2% from the tracks alone = 'measured'
+K_SIGMA = (0.3, 0.2)                 # soft hint that k1, k2 are small, so a few early frames can't run away
 
 
 def focal_of_lens(mm, sensor_width_mm, W):
@@ -551,94 +676,125 @@ def focal_of_lens(mm, sensor_width_mm, W):
     return mm / sensor_width_mm * W
 
 
-def solve_camera(tracks, W, H, focal=None, focal_prior=None, mode='auto', nodal_px=1.5, n_keyframes=30,
-                 outlier_px=3.0, log=print):
+def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', mode='auto', nodal_px=1.5,
+                 n_keyframes=30, outlier_px=3.0, log=print):
     """Solve a camera from point tracks (N, F, 2), nan where a track is not visible.
 
     focal: pixels if known (then held fixed; see focal_of_lens), else solved along with everything else.
     focal_prior: optional (focal px, sigma of log focal), a soft hint for shots that barely pin the focal
     down (focal.vanishing_focal gives one from straight lines). Good tracks override it.
-    mode: 'auto' (tripod if no keyframe pair shows parallax > nodal_px), 'free' or 'nodal'.
-    Returns dict with R_wc (F,3,3), t_wc (F,3) (nan for frames it could not register), K (3,3), focal,
-    focal_sigma_pct (one standard error, None if given), focal_source ('given', 'measured' or, when the
-    tracks alone leave it looser than 2%, 'inferred'), points (N,3) (nan where not triangulated; unit
-    directions for a tripod solve), per-frame median reprojection px, rms_px, mode, keyframes, the init
-    pair and its parallax."""
+    distortion: 'auto' solves the lens's bend (k1, k2 of camtrack.lens) and keeps only the terms the
+    tracks ask for; (k1, k2) holds a known one; None assumes a perfect lens (footage already undistorted).
+    mode: 'auto' (tripod if turning alone explains the tracks as well as moving does), 'free' or 'nodal'.
+    Returns dict with R_wc (F,3,3), t_wc (F,3) (nan for frames it could not place, or
+    where too few tracks agree with the pose), lens (camtrack.lens.
+    Lens), K (3,3), focal, focal_sigma_pct (one standard error, None if given), focal_source ('given',
+    'measured' or, when the tracks alone leave it looser than 2%, 'inferred'), distortion (k1, k2),
+    distortion_source ('given', 'measured', 'none needed' or 'assumed none'), points (N,3) (nan where not
+    triangulated; unit directions for a tripod solve), per-frame median reprojection px, rms_px, mode,
+    keyframes, the init pair and its parallax."""
     log = log or (lambda *a: None)
     tracks = np.asarray(tracks, np.float64)
     N, F = tracks.shape[:2]
     vis_all = _visible(tracks)
     ks = _keyframes(vis_all, n_keyframes)
-    best, _ = _best_pair(tracks, vis_all, ks)
+    bend = isinstance(distortion, str)
+    if bend and distortion != 'auto':
+        raise ValueError("distortion must be 'auto', None or (k1, k2)")
+    k_given = (0.0, 0.0) if bend or distortion is None else tuple(float(v) for v in distortion)
+    solve = (focal is None, bend, bend)
+    prior = ((math.log(focal_prior[0]) if focal_prior else 0.0, 0.0, 0.0),
+             (focal_prior[1] if focal_prior else math.inf, *K_SIGMA))
+    starts = [Lens(float(f0), W, H, *k_given) for f0 in
+              ([focal] if focal else ([focal_prior[0]] if focal_prior else []) + [focal_of_fov(v, W) for v in START_FOVS])]
+
+    best, _ = _best_pair(_flat(tracks, vis_all, starts[0]), vis_all, ks)
     par = best[3] if best else 0.0
-    if mode == 'auto':
-        mode = 'free' if (best is not None and par > nodal_px) else 'nodal'
-    log(f'camera solve: {N} tracks x {F} frames, {len(ks)} keyframes, best pair parallax {par:.2f}px -> {mode}')
-    nodal = mode == 'nodal'
-    if not nodal and best is None:
-        raise RuntimeError('camera solve failed: no two keyframes share enough tracks')
-    solve_focal = focal is None
+    log(f'camera solve: {N} tracks x {F} frames, {len(ks)} keyframes, best pair parallax {par:.2f}px')
 
-    # 1-2: the keyframe reconstruction. The focal length is free from the first adjustment on
-    def recon(f0):
-        try:
-            kw = dict(solve_focal=solve_focal, log=log, outlier_px=outlier_px, prior=focal_prior)
-            r = (_reconstruct_nodal(tracks, vis_all, ks, f0, W, H, **kw) if nodal else
-                 _reconstruct(tracks, vis_all, ks, (best[1], best[2]), f0, W, H, **kw))
-        except (cv2.error, np.linalg.LinAlgError, ValueError):
-            return None
-        return r if r is not None and r['n_frames'] >= max(3, len(ks) // 2) else None
+    # 1-2: the keyframe reconstruction. The lens is free from the first adjustment on
+    def recon(nodal):
+        got = None
+        for ln in starts:
+            try:
+                kw = dict(prior=prior, log=log, outlier_px=outlier_px)
+                r = (_reconstruct_nodal(tracks, vis_all, ks, ln, solve, **kw) if nodal else
+                     _reconstruct(tracks, vis_all, ks, (best[1], best[2]), ln, solve, **kw))
+            except (cv2.error, np.linalg.LinAlgError):
+                r = None
+            if r is None or r['n_frames'] < max(3, len(ks) // 2):
+                continue
+            if got is None or (r['n_frames'], -r['score']) > (got['n_frames'], -got['score']):
+                got = r
+            if (got['n_frames'] == len(ks) and got['score'] < 1.0) or nodal and mode == 'auto' and par > nodal_px:
+                break
+        return got
 
-    starts = ([focal] if not solve_focal else ([focal_prior[0]] if focal_prior else []) +
-              [focal_of_fov(v, W) for v in START_FOVS])
-    rec = None
-    for f0 in starts:
-        r = recon(f0)
-        if r is not None and (rec is None or (r['n_frames'], -r['score']) > (rec['n_frames'], -rec['score'])):
-            rec = r
-        if rec is not None and rec['n_frames'] == len(ks) and rec['score'] < 1.0:
-            break
+    if mode == 'nodal' or best is None or (mode == 'auto' and par <= nodal_px):
+        rec = recon(True)
+    elif mode == 'free':
+        rec = recon(False)
+    else:
+        # parallax by homography also shows up when a tripod shot was filmed through a bent lens. So see
+        # whether turning alone, with the lens free to bend, explains the tracks
+        still = recon(True)
+        rec = still if still is not None and still['median'] < 1.0 else None
+        moving = recon(False)
+        if rec is None or (moving is not None and moving['median'] < 0.87 * rec['median']):
+            rec = moving
     if rec is None:
         raise RuntimeError('camera solve failed: no reconstruction')
-    Rs, Ts, Xs, f, vis = rec['R'], rec['T'], rec['X'], rec['f'], rec['vis']
+    nodal = rec['nodal']
+    mode = 'nodal' if nodal else 'free'
+    if bend:
+        solve, r = _lens_terms(tracks, rec, solve, prior, log)
+        rec.update(R=r['R'], T=r['T'], X=r['X'], lens=r['lens'])
+    Rs, Ts, Xs, lens, vis = rec['R'], rec['T'], rec['X'], rec['lens'], rec['vis']
     fix = min(Rs)
 
     # 3: every other frame, then all points, then the full bundle adjustment
-    Kf = K_of(f, W, H)
-    order = sorted(set(range(F)) - set(Rs), key=lambda c: min(abs(c - k) for k in Rs))
-    for c in order:
-        near = min(Rs, key=lambda r_: abs(r_ - c))
-        if nodal:
-            m = vis[:, near] & vis[:, c]
-            if m.sum() < 12:
-                continue
-            Hm, _ = cv2.findHomography(tracks[m, near], tracks[m, c], cv2.RANSAC, 2.0)
-            if Hm is None:
-                continue
-            Rs[c], Ts[c] = _rot_from_h(Hm, Kf) @ Rs[near], np.zeros(3)
-        else:
-            res = _register(tracks, vis, Xs, c, Kf, guess=(Rs[near], Ts[near]))
-            if res is not None:
-                Rs[c], Ts[c] = res[0], res[1]
-    if nodal:
-        Ki = np.linalg.inv(Kf)
-        for p in range(N):
-            if p not in Xs:
-                fs = [c for c in Rs if vis[p, c]]
-                if len(fs) >= 2:
-                    d = Rs[fs[0]].T @ (Ki @ np.r_[tracks[p, fs[0]], 1.0])
-                    Xs[p] = d / np.linalg.norm(d)
-    else:
-        Xs.update(_triangulate(tracks, vis, Rs, Ts, Kf, sorted(Rs), [p for p in range(N) if p not in Xs]))
+    def register(frames):
+        flat = _flat(tracks, vis_all, lens)
+        for c in sorted(frames, key=lambda c: min(abs(c - k) for k in Rs)):
+            near = min(Rs, key=lambda r_: abs(r_ - c))
+            if nodal:
+                R = _register_nodal(flat, vis, Xs, c, lens, Rs[near], near)
+                if R is not None:
+                    Rs[c], Ts[c] = R, np.zeros(3)
+            else:
+                res = _register(flat, vis, Xs, c, lens.K, guess=(Rs[near], Ts[near]))
+                if res is not None:
+                    Rs[c], Ts[c] = res[0], res[1]
+        return flat
+
+    flat = register(set(range(F)) - set(Rs))
+    rest = [p for p in range(N) if p not in Xs]
+    Xs.update(_directions(flat, vis, Rs, lens, rest) if nodal else
+              _triangulate(flat, vis, Rs, Ts, lens.K, sorted(Rs), rest))
     # full bundle adjustment, choosing the inliers again until next to none change side
-    _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, f, W, H, outlier_px, nodal)
-    for _ in range(4):
-        Rs, Ts, Xs, f, sigma = _adjust(tracks, vis, Rs, Ts, Xs, f, W, H, fix, solve_focal, nodal=nodal, prior=focal_prior)
-        if _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, f, W, H, outlier_px, nodal) <= 1e-4 * vis.sum():
+    _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, lens, outlier_px, nodal)
+    for turn in range(5):
+        r = _adjust(tracks, vis, Rs, Ts, Xs, lens, fix, solve, nodal=nodal, prior=prior, fine=True)
+        Rs, Ts, Xs, lens, sigma = r['R'], r['T'], r['X'], r['lens'], r['sigma']
+        again = False
+        if solve[1] and np.linalg.norm(lens.distort(np.zeros((1, 2)))) < 0.1:  # moves no corner by 0.1 px: no bend
+            lens, solve, again = lens.with_(k1=0.0, k2=0.0), (solve[0], False, False), True
+        weak = _weak_frames(tracks, vis_all, Rs, Ts, Xs, lens, outlier_px, nodal, fix)
+        for c in weak:                                           # wrongly placed, or too little to go by
+            del Rs[c], Ts[c]
+            vis[:, c] = vis_all[:, c]
+        if weak and turn < 3:                                    # a second chance, from the better solve
+            register(weak)
+            again = True
+        moved = _select_inliers(tracks, vis_all, vis, Rs, Ts, Xs, lens, outlier_px, nodal)
+        if not again and moved <= 1e-4 * vis.sum():
             break
-    source = 'given' if not solve_focal else 'measured' if sigma <= MEASURED_BELOW else 'inferred'
-    if solve_focal and focal_prior:
-        sigma = 1.0 / math.hypot(1.0 / max(sigma, 1e-9), 1.0 / focal_prior[1])
+    f_sigma = None if focal else float(sigma[0])
+    source = 'given' if focal else 'measured' if f_sigma <= MEASURED_BELOW else 'inferred'
+    if focal_prior and not focal:
+        f_sigma = 1.0 / math.hypot(1.0 / max(f_sigma, 1e-9), 1.0 / focal_prior[1])
+    k_source = ('assumed none' if distortion is None else 'given' if not bend else
+                'measured' if solve[1] else 'none needed')
 
     R_wc = np.full((F, 3, 3), np.nan)
     t_wc = np.full((F, 3), np.nan)
@@ -647,19 +803,19 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, mode='auto', nodal_
     pts = np.full((N, 3), np.nan)
     for p, X in Xs.items():
         pts[p] = X
-    ep, ec, ev = _obs_errors(tracks, vis, Rs, Ts, Xs, f, W, H, nodal)
+    ep, ec, ev = _obs_errors(tracks, vis, Rs, Ts, Xs, lens, nodal)
     per_frame = np.array([np.median(ev[ec == c]) if (ec == c).any() else np.nan for c in range(F)])
-    seen = _obs_errors(tracks, vis_all, Rs, Ts, Xs, f, W, H, nodal)[2]
-    dropped = len(seen) - len(ev)
-    out = dict(R_wc=R_wc, t_wc=t_wc, K=K_of(f, W, H), focal=f, W=W, H=H, points=pts, mode=mode,
-               focal_sigma_pct=None if sigma is None else 100.0 * sigma, focal_source=source,
+    dropped = len(_obs_errors(tracks, vis_all, Rs, Ts, Xs, lens, nodal)[2]) - len(ev)
+    out = dict(R_wc=R_wc, t_wc=t_wc, lens=lens, K=lens.K, focal=lens.f, W=W, H=H, points=pts, mode=mode,
+               focal_sigma_pct=None if f_sigma is None else 100.0 * f_sigma, focal_source=source,
+               distortion=(lens.k1, lens.k2), distortion_source=k_source,
                per_frame_px=per_frame, rms_px=float(np.sqrt(np.mean(ev ** 2))) if len(ev) else None,
                median_px=float(np.median(ev)) if len(ev) else None, n_registered=len(Rs), n_points=len(Xs),
                dropped_obs=dropped, keyframes=ks, init_pair=None if nodal else [int(best[1]), int(best[2])],
                parallax_px=par)
-    log(f'camera solve done: {mode}, f={f:.1f}px ({source}' + (f', +-{100 * sigma:.2f}%' if sigma else '') +
-        f'), {len(Rs)}/{F} frames, {len(Xs)} points, median {out["median_px"]:.3f}px, rms {out["rms_px"]:.3f}px, '
-        f'{dropped} outlier observations')
+    log(f'camera solve done: {mode}, f={lens.f:.1f}px ({source}' + (f', +-{100 * f_sigma:.2f}%' if f_sigma else '') +
+        f'), distortion ({lens.k1:+.4f}, {lens.k2:+.4f}) {k_source}, {len(Rs)}/{F} frames, {len(Xs)} points, '
+        f'median {out["median_px"]:.3f}px, rms {out["rms_px"]:.3f}px, {dropped} outlier observations')
     return out
 
 

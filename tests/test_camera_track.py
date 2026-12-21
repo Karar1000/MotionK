@@ -17,7 +17,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from motiontrack.camtrack import align_world, camera_centres, features, focal, focal_of_fov, focal_of_lens
-from motiontrack.camtrack import sfm, shake, solve_camera, synth
+from motiontrack.camtrack import Lens, sfm, shake, solve_camera, synth
 
 
 def _solve(shot, **kw):
@@ -47,23 +47,24 @@ def test_gradient_matches_finite_differences(nodal):
     if nodal:
         X = X - camera_centres(R, T)[0]
         X = X / np.linalg.norm(X, axis=1, keepdims=True) * 1.01
-    pr = sfm._Problem(ci, pi, uv, len(R), len(X), shot['W'], shot['H'], 3, True, nodal)
-    X, f = X[pr.order], shot['K'][0, 0] * 1.05
+    pr = sfm._Problem(ci, pi, uv, len(R), len(X), 3, (True, True, True), nodal)
+    X, lens = X[pr.order], Lens(shot['K'][0, 0] * 1.05, shot['W'], shot['H'], -0.1, 0.03)
 
     def half_cost(d, dx):
-        c = d[:-1].reshape(-1, pr.nc)
+        c = d[:pr.nk].reshape(-1, pr.nc)
         R1, T1 = R.copy(), T.copy()
         R1[pr.free] = sfm.rotmats(c[:, :3]) @ R[pr.free]
         if not nodal:
             T1[pr.free] += c[:, 3:]
         X1 = X + dx
-        v = 0.5 * np.sum(pr.project(R1, T1, X1, f * math.exp(d[-1]))[4] ** 2)
+        ln = lens.with_(f=lens.f * math.exp(d[-3]), k1=lens.k1 + d[-2], k2=lens.k2 + d[-1])
+        v = 0.5 * np.sum(pr.project(R1, T1, X1, ln)[5] ** 2)
         return v + (0.5 * np.sum((np.linalg.norm(X1, axis=1) - 1) ** 2) if nodal else 0.0)
 
-    pr.build(R, T, X, f, np.ones(len(ci)))
+    pr.build(R, T, X, lens, np.ones(len(ci)))
     h = 1e-6
     zd, zx = np.zeros(len(pr.g)), np.zeros_like(X)
-    for i in [*range(2 * pr.nc), len(zd) - 1]:
+    for i in [*range(2 * pr.nc), len(zd) - 3, len(zd) - 2, len(zd) - 1]:
         e = zd.copy(); e[i] = h
         num = (half_cost(e, zx) - half_cost(-e, zx)) / (2 * h)
         assert num == pytest.approx(pr.g[i], rel=1e-4, abs=1e-2 * np.abs(pr.g).max() * 1e-2)
@@ -81,13 +82,14 @@ def test_focal_recovers_from_a_wrong_lens():
     R, T, X, ci, pi, uv = _ba_input(shot, 60)
     f = shot['K'][0, 0]
     for wrong in (0.75, 1.25):
-        r = sfm.bundle_adjust(R, T, X, f * wrong, ci, pi, uv, shot['W'], shot['H'])
-        assert abs(r['f'] / f - 1) < 0.005, f'started {wrong}x, ended {r["f"] / f:.3f}x'
+        r = sfm.bundle_adjust(R, T, X, Lens(f * wrong, shot['W'], shot['H']), ci, pi, uv)
+        assert abs(r['lens'].f / f - 1) < 0.005, f'started {wrong}x, ended {r["lens"].f / f:.3f}x'
 
 
 def test_dolly(dolly):
     _, sol, c = dolly
     assert sol['mode'] == 'free' and sol['focal_source'] == 'measured'
+    assert sol['distortion'] == (0.0, 0.0) and sol['distortion_source'] == 'none needed'
     assert c['registered'] == c['frames']
     assert c['focal_err_pct'] < 0.3
     assert c['rot_deg_median'] < 0.02 and c['rot_deg_max'] < 0.05
@@ -107,10 +109,38 @@ def test_other_moves_and_lenses(move, fov):
     assert c['pos_mm_median'] < 1.0
 
 
+def test_lens_model_matches_opencv():
+    g = np.random.default_rng(0).uniform([0, 0], [1280, 720], (500, 2))
+    for k1, k2 in ((-0.3, 0.05), (-0.1, 0.0), (0.15, -0.02)):
+        lens = Lens(1000.0, 1280, 720, k1, k2)
+        flat = lens.undistort(g)
+        assert np.abs(lens.distort(flat) - g).max() < 1e-9
+        rays = np.c_[(flat - lens.centre) / lens.f, np.ones(len(g))]
+        cv = cv2.projectPoints(rays, np.zeros(3), np.zeros(3), lens.K, np.array([k1, k2, 0, 0, 0.0]))[0][:, 0]
+        assert np.abs(cv - g).max() < 1e-9
+    assert Lens(1000.0, 1280, 720, -0.3).r_max() == pytest.approx(1 / math.sqrt(0.9))
+
+
+@pytest.mark.parametrize('move, fov, k1, k2', [('dolly_pan', 70, -0.25, 0.06), ('dolly_pan', 50, 0.1, 0.0),
+                                                ('tripod_pan', 50, -0.1, 0.0), ('tripod_pan', 70, -0.25, 0.06)])
+def test_bent_lens(move, fov, k1, k2):
+    """Assuming a perfect lens here gave a focal length 15-50% off (once 18x) with a reprojection error that
+    looked fine, and took a tripod shot for a moving camera."""
+    shot = synth.make_shot(move=move, fov_deg=fov, k1=k1, k2=k2)
+    sol, c = _solve(shot)
+    assert sol['mode'] == ('nodal' if move == 'tripod_pan' else 'free')
+    assert sol['distortion_source'] == 'measured'
+    assert (sol['distortion'][1] == 0.0) == (k2 == 0.0)          # only the terms the shot asks for
+    assert sol['distortion'] == pytest.approx((k1, k2), abs=0.002)
+    assert c['focal_err_pct'] < 0.4 and c['lens_px_max'] < 4.0
+    assert c['rot_deg_median'] < 0.02 and c['pos_mm_median'] < 1.0
+
+
 def test_known_lens_is_held():
     shot = synth.make_shot(move='dolly_pan', F=48)
     mm = shot['K'][0, 0] / shot['W'] * 36.0
-    sol, c = _solve(shot, focal=focal_of_lens(mm, 36.0, shot['W']))
+    sol, c = _solve(shot, focal=focal_of_lens(mm, 36.0, shot['W']), distortion=None)
+    assert sol['distortion'] == (0.0, 0.0) and sol['distortion_source'] == 'assumed none'
     assert sol['focal'] == pytest.approx(shot['K'][0, 0], rel=1e-12)
     assert sol['focal_source'] == 'given' and sol['focal_sigma_pct'] is None
     assert c['rot_deg_median'] < 0.03
@@ -204,12 +234,13 @@ def test_video_tracks_are_subpixel():
 
 
 @pytest.mark.skipif(os.environ.get('MOTIONK_BLENDER_SHOT') != '1', reason='opt in with MOTIONK_BLENDER_SHOT=1 (Blender + GPU)')
-def test_rendered_shot(tmp_path):
+@pytest.mark.parametrize('fov, k1, k2', [(50, 0.0, 0.0), (65, -0.22, 0.05)])
+def test_rendered_shot(tmp_path, fov, k1, k2):
     from motiontrack.validate import camera_shot
-    camera_shot.make(str(tmp_path), 'dolly_pan', device='gpu')
-    gt = np.load(tmp_path / 'truth.npz')
+    camera_shot.make(str(tmp_path), 'dolly_pan', device='gpu', fov_deg=fov, k1=k1, k2=k2)
+    gt = camera_shot.load_truth(str(tmp_path))
     frames, _ = features.load_gray(str(tmp_path / 'f_*.png'))
-    sol = solve_camera(features.klt_tracks(frames, log=None), int(gt['W']), int(gt['H']), log=None)
+    sol = solve_camera(features.klt_tracks(frames, log=None), gt['W'], gt['H'], log=None)
     c = synth.compare(sol, gt)
     assert c['registered'] == c['frames'] and c['focal_err_pct'] < 0.3
     assert c['rot_deg_max'] < 0.05 and c['pos_mm_median'] < 3.0
