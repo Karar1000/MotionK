@@ -1,4 +1,5 @@
 """Frame sources: image sequences or video files, resized to a working resolution, cached."""
+import hashlib
 import os
 import numpy as np
 import cv2
@@ -46,12 +47,18 @@ class FrameSource:
     def gray(self, f):
         return cv2.cvtColor(self.rgb(f), cv2.COLOR_RGB2GRAY)
 
+    def cache_tag(self):
+        """Stable name for this frame set's cache file: the same footage, size and frames give the same tag in every run.
+        (Python's hash() of strings changes per process, which made every run write a new 469 MB copy.)"""
+        src = lambda p: os.path.normcase(os.path.abspath(p)) if p else ''
+        ident = repr((src(self.pattern), src(self.video), int(self.video_offset or 0), self.size, self.frames))
+        return hashlib.sha1(ident.encode('utf-8')).hexdigest()[:16]
+
     def load_all(self):
         key = None
         if self.cache_dir:
             os.makedirs(self.cache_dir, exist_ok=True)
-            tag = f"{abs(hash((self.pattern, self.video, self.size, self.frames[0], self.frames[-1]))) % 10**10}"
-            key = os.path.join(self.cache_dir, f"frames_{tag}.npy")
+            key = os.path.join(self.cache_dir, f"frames_{self.cache_tag()}.npy")
             if os.path.exists(key):
                 arr = np.load(key)
                 for i, f in enumerate(self.frames):
