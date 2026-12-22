@@ -135,18 +135,25 @@ def _shrink(folder):
     shutil.rmtree(os.path.join(folder, 'probe'), ignore_errors=True)
 
 
+def scored(take):
+    """A score says nothing when nearly all of the picture is video or canvas, which is not compared."""
+    return take['checked'] >= 25
+
+
 def verdict(take):
     """What the agent gets back: small, and it says what deserves a second look."""
-    look = []
-    if take['off_worst'] > 1:
+    look, ok = [], scored(take)
+    if not ok:
+        look.append('almost nothing could be compared, so there is no score: judge it by eye')
+    if ok and take['off_worst'] > 1:
         look.append(f"frame {take['worst_frame']} is {take['off_worst']}% off: look at it")
-    look += [f"{a['name']} is in the wrong place at frame {a['frame']}" for a in take['astray'][:3] if take['off_worst'] > 1]
+    look += [f"{a['name']} is in the wrong place at frame {a['frame']}" for a in take['astray'][:3] if ok and take['off_worst'] > 1]
     if take['travelled'] < .3 * take['asked_scroll']:
         look.append('the page hardly scrolled, so its intro was probably still running: raise start')
     if take['checked'] < 95:
         look.append(f"{100 - take['checked']:.0f}% of the picture is video or canvas and was not compared")
     return dict(take=take.get('take'), kind='web', moving=len(take['names']), groups=len(take['groups']),
-                off_percent=take['off_median'], worst_percent=take['off_worst'], worst_frame=take['worst_frame'],
+                off_percent=take['off_median'] if ok else None, worst_percent=take['off_worst'] if ok else None, worst_frame=take['worst_frame'] if ok else None,
                 clean=f"{take['clean']}/{len(take['moves'])} moves have a clean curve", check=look or ['nothing stands out'])
 
 

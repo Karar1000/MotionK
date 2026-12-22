@@ -296,9 +296,14 @@ async def _record_page_async(
         else:
             if ov_spec and ov_spec['kind'] == 'document':
                 # our own page at the site's address, so its fonts and images still count as same-origin
-                doc = Path(ov_spec['path']).read_text(encoding='utf-8')
-                await page.route(lambda u: u.split('#')[0] == url.split('#')[0],
-                                 lambda r: r.fulfill(body=doc, content_type='text/html; charset=utf-8'))
+                doc, served = Path(ov_spec['path']).read_text(encoding='utf-8'), []
+                # the browser spells addresses its own way: https://Example.com is asked for as https://example.com/
+                asked = (await page.evaluate('u => new URL(u).href', url)).split('#')[0]
+
+                async def serve(r):
+                    served.append(1)
+                    await r.fulfill(body=doc, content_type='text/html; charset=utf-8')
+                await page.route(lambda u: u.split('#')[0] == asked, serve)
             ours = bool(ov_spec and ov_spec['kind'] == 'document')
             try:
                 await page.goto(url, wait_until='domcontentloaded' if ours else 'load', timeout=20000)
@@ -308,6 +313,8 @@ async def _record_page_async(
                         [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))])''')
             except PlaywrightTimeout:                # one stuck request (often a video) must not sink the run
                 await page.wait_for_selector('body', timeout=5000, state='attached')
+            if ours and not served:                  # or the original would be compared with itself
+                raise RuntimeError(f'the browser never asked for our copy of {url}')
 
         if wait_fonts:
             await page.evaluate('() => document.fonts ? document.fonts.ready : Promise.resolve()')
