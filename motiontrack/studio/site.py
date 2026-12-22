@@ -127,7 +127,7 @@ def make_take(folder, r, size, asked):
                 off_median=r['off_median'], off_worst=r['off_worst'], worst_frame=r['worst_frame'], checked=r['checked'],
                 scroll=M['scroll'], asked_scroll=asked, travelled=round(travelled(M)), moves=mv, groups=groups(mv, M['names'], M['dt']),
                 names={i: name(M['names'], i) for i in ids}, boxes=boxes, clean=sum(m['ease'] is not None for m in mv),
-                canvas=[dict(id=c['id'], points=c['points'], off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
+                canvas=[dict(id=c['id'], points=c['points'], note=c.get('note'), off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
                 uncopied=[why for _, why in r.get('uncopied', [])],
                 astray=[dict(name=name(M['names'], i), px=px, frame=f) for i, px, f in r['astray'][:6]])
 
@@ -168,6 +168,7 @@ def verdict(take):
     if take['checked'] < 95:
         look.append(f"{100 - take['checked']:.0f}% of the picture is video or canvas and was not compared")
     look += [f"a canvas is up to {c['off_worst']}% off: look at it" for c in take.get('canvas', []) if (c['off_worst'] or 0) > 5]
+    look += [f"a canvas: {c['note']}" for c in take.get('canvas', []) if c.get('note')]
     look += [f'a canvas could not be copied: {why}' for why in take.get('uncopied', [])]
     return dict(take=take.get('take'), kind='web', moving=len(take['names']), groups=len(take['groups']),
                 off_percent=take['off_median'] if ok else None, worst_percent=take['off_worst'] if ok else None, worst_frame=take['worst_frame'] if ok else None,

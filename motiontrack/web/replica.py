@@ -356,7 +356,7 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
     for c in M.get('gl', {}).get('canvases', []):
         v = compare_canvas(ref, test, W, c['id'])
         s = [x for x in v if x is not None]
-        canvas.append(dict(id=c['id'], points=c['points'], off=v, off_median=round(float(np.median(s)), 2) if s else None, off_worst=max(s) if s else None))
+        canvas.append(dict(id=c['id'], points=c['points'], note=c.get('note'), off=v, off_median=round(float(np.median(s)), 2) if s else None, off_worst=max(s) if s else None))
     r = dict(url=url, canvas=canvas, uncopied=W['uncopied'], frames=len(off), fps=fps, off=[round(v, 3) for v in off], off_median=round(float(np.median(off)), 2),
              off_worst=round(max(off), 2), worst_frame=int(np.argmax(off)), checked=round(float(np.mean(cover)), 1),
              channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray)
