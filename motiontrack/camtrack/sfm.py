@@ -587,12 +587,14 @@ def _grow(tracks, vis, frames, pair, start, lens, solve, prior=None, log=None, o
     return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, False, frames, log)
 
 
-def _slide_lens(tracks, vis0, frames, rec, f, solve, prior, log, outlier_px):
+def _slide_lens(tracks, vis0, frames, rec, f, solve, prior, log, outlier_px, straight=False):
     """The reconstruction `rec` carried over to focal length f, then solved: first with f held, then free.
     A longer lens from further back gives nearly the same picture, which is what traps a solve started at the
     wrong lens. Moving every camera back in proportion goes along that valley instead of climbing out of it."""
     s = f / rec['lens'].f
     Rs, Ts, Xs, lens, vis = dict(rec['R']), {}, dict(rec['X']), rec['lens'].with_(f=f), rec['vis'].copy()
+    if straight:                                                 # and without the bend it had
+        lens, solve = lens.with_(k1=0.0, k2=0.0), (solve[0], False, False)
     P = np.array(list(Xs.values()))
     for c, T in rec['T'].items():
         Ts[c] = T + np.array([0.0, 0.0, (s - 1.0) * float(np.median(P @ Rs[c][2] + T[2]))])
@@ -961,6 +963,16 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
             held = []
         score = lambda r: robust_score(r['every'], _limit(*tried))
         got = min(tried, key=score)
+        # a bend can also hide a wrong lens. Real lenses that need one still win against the same lens without
+        if bend and (got['lens'].k1 or got['lens'].k2):
+            base = got
+            for s in (1.0, 0.85, 1.18):
+                r = _slide_lens(kt, kv, ks, base, s * base['lens'].f, solve, prior, log, outlier_px, straight=True)
+                if r is not None:
+                    r['use'] = use
+                    tried.append(r)
+                    if score(r) < (1.003 if got is base else 1.0) * score(got):
+                        got = r
         got['rivals'] = [t['lens'].f for t in tried if score(t) < RIVAL * score(got) and
                          t['n_frames'] >= got['n_frames'] and far(t['lens'].f, got['lens'].f)]
         return got
