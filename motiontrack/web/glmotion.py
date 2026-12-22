@@ -5,6 +5,7 @@ import base64
 import json
 import re
 from pathlib import Path
+from urllib.parse import urljoin
 
 from . import drawmotion
 
@@ -127,11 +128,25 @@ def _embed(bundle, G):
     har = Path(bundle, 'capture.har')
     if not want or not har.is_file():
         return
+    got, moved = {}, {}
     for e in json.loads(har.read_text(encoding='utf-8'))['log']['entries']:
-        c, i = e['response'].get('content') or {}, want.get(e['request']['url'].split('#')[0])
-        if i is not None and e['response']['status'] == 200 and c.get('text'):
+        u, r = e['request']['url'].split('#')[0], e['response']
+        if r['status'] == 200 and (r.get('content') or {}).get('text'):
+            got[u] = r['content']
+        elif 300 <= r['status'] < 400 and r.get('redirectURL'):
+            moved[u] = urljoin(u, r['redirectURL']).split('#')[0]
+    for u, i in want.items():
+        for _ in range(20):                          # the page knows the first address, the file came from the last
+            u = u if u in got else moved.get(u, u)
+        if u in got:
+            c = got[u]
             text = c['text'] if c.get('encoding') == 'base64' else base64.b64encode(c['text'].encode()).decode()
             G['urls'][i] = f"data:{(c.get('mimeType') or 'image/png').split(';')[0]};base64,{text}"
+    left = [i for i in want.values() if G['urls'][i].startswith('http')]
+    for c in G['canvases'] if left else []:
+        story = json.dumps(c['frames'])
+        if any(f'{{"u": {i}}}' in story for i in left):
+            c['note'] = c.get('note') or 'a picture in it is not in our copy, only its address: it can be missing when the copy is opened from disk'
 
 
 def fit(bundle, total, dt):

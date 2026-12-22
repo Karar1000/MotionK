@@ -109,6 +109,20 @@ def test_pictures_and_a_video_inside_a_scene(tmp_path):
     assert a[:, :155].std() > 20 and a[:, 180:].std() > 20                         # really drawn, on both sides
 
 
+def test_a_picture_that_was_redirected_is_kept_and_a_lost_one_is_said(tmp_path):
+    """The recording still finds a picture by its address, so the score alone does not show that it is missing in the file."""
+    e = lambda u, s, **r: dict(request=dict(url=u), response=dict(dict(status=s, content={}), **r))
+    log = [e('https://a.example/pic?w=9', 302, redirectURL='/x/b.png'), e('https://a.example/x/b.png', 307, redirectURL='https://cdn.example/b.png'),
+           e('https://cdn.example/b.png', 200, content=dict(text='QUJD', encoding='base64', mimeType='image/png')),
+           e('https://a.example/round', 302, redirectURL='/round')]
+    (tmp_path / 'capture.har').write_text(json.dumps(dict(log=dict(entries=log))), encoding='utf-8')
+    use = lambda i: dict(frames=[[['texImage2D', None, 0, [3553, 0, 6408, 6408, 5121, {'u': i}]]]])
+    G = dict(urls=['https://a.example/pic?w=9', 'https://a.example/round'], tex=[0, 1], canvases=[use(0), use(1)])
+    glmotion._embed(tmp_path, G)
+    assert G['urls'] == ['data:image/png;base64,QUJD', 'https://a.example/round']
+    assert 'note' not in G['canvases'][0] and 'not in our copy' in G['canvases'][1]['note']
+
+
 def test_words_that_appear_later_stay_on_one_line(tmp_path):
     page = '''<!doctype html><body style="margin:0;font:20px sans-serif"><h1 id=h style="width:600px"></h1><script>
 const step=()=>{if(performance.now()<300)return requestAnimationFrame(step);h.innerHTML='Four words side by'.split(' ').map(w=>`<div style="display:inline-block;margin-right:9px">${w}</div>`).join('')};step()</script></body>'''
