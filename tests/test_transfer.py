@@ -4,6 +4,7 @@ import os
 import sys
 
 import numpy as np
+import pytest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 if ROOT not in sys.path:
@@ -12,8 +13,9 @@ if ROOT not in sys.path:
 from motiontrack.web.recipe import facts, rules, settle
 from motiontrack.web.recorder import record_page
 from motiontrack.web.replica import scroll_inputs
+from motiontrack.web.stages import find_stages, find_zones
 from motiontrack.web.transfer import plan, roles, script
-from motiontrack.web.triggers import Take, find
+from motiontrack.web.triggers import Take, _padded, find
 
 CSS = '<style>*{margin:0;box-sizing:border-box}body{font:20px/1.2 sans-serif;padding:0 40px}h1{font-size:%dpx;padding-top:120px}.pic{height:400px;margin-top:80px;overflow:hidden}' \
       '.pic img{width:100%%;height:100%%;display:block;background:#567}p{font-size:32px;margin-top:300px}.end{height:1600px}</style>'
@@ -56,3 +58,33 @@ def test_recipe_survives_a_move_to_another_page(tmp_path):
             assert abs(r['stagger']['total'] - .4) < .04                     # the total stays, whatever the number of words
         assert .95 < text['at'] < 1.08
         assert np.allclose(pic['cross'], [-10, 10], atol=.8)
+
+
+STAGE = """<!doctype html><style>*{margin:0;box-sizing:border-box}body{font:20px sans-serif;background:#eee;transition:background-color .4s}.top{height:560px}
+.room{height:1050px}.held{position:sticky;top:0;height:700px;background:#345}.a{height:900px}.b{height:1500px}</style><body><div class="top"></div><div class="room"><div class="held"></div></div>
+<div class="a"></div><div class="b"></div><script>const h=document.querySelector('.held'),r=document.querySelector('.room'),b=document.querySelector('.b'),c=v=>Math.min(1,Math.max(0,v));
+const f=()=>{const q=r.getBoundingClientRect(),g=Math.min(c((.6-q.top/700)/.6),c((q.bottom/700-.4)/.6));GROW;document.body.style.backgroundColor=-q.top/700>=.25&&b.getBoundingClientRect().top>350?'#263':'#eee'};addEventListener('scroll',f);f()</script>"""
+# the same look built in two ways: a real change of size, and a clip
+WAYS = {'size': "h.style.width=900+100*g+'px';h.style.marginLeft=50-50*g+'px';h.style.borderRadius=20-20*g+'px'", 'clip': "h.style.clipPath=`inset(0px ${50-50*g}px round ${20-20*g}px)`"}
+
+
+@pytest.mark.parametrize('way', WAYS)
+def test_held_and_growing_section(tmp_path, way):
+    page = tmp_path / 'p.html'
+    page.write_text(STAGE.replace('GROW', WAYS[way]), encoding='utf-8')
+    T = []
+    for n, (sec, start) in enumerate(((3.6, .5), (5.6, .9))):
+        out = str(tmp_path / f'{n}')
+        record_page(page.as_uri(), out, fps=30, frame_count=int(sec * 30), viewport=(1000, 700), collect_hints=False, watch=True, inputs=scroll_inputs(sec, 30, 2600, start, (1000, 700), glide=True))
+        T.append(Take(out))
+    (s,), (z,) = find_stages(*T), find_zones(*T, find_stages(*T))
+    assert s['height'] == 1 and abs(s['pin'] - .5) < .02 and s['top'] == 0
+    g = s['grow']
+    assert np.allclose(g['inset'], [50, 0], atol=1) and np.allclose(g['corner'], [20, 0], atol=1)
+    assert np.allclose(g['in'], [.6, 0], atol=.03) and np.allclose(g['out'], [1, .4], atol=.03)
+    assert abs(z['held'] - .25) < .05 and abs(z['dur'] - .4) < .07
+
+
+def test_short_clip_notation():
+    forms = _padded('clip-path', ['inset(0px 40px round 30px)', 'inset(0px 20px round 15px)', 'inset(0px)', 'none'])
+    assert [v for _, v in forms] == [[0, 40, 0, 40, 30], [0, 20, 0, 20, 15], [0] * 5, [0] * 5]

@@ -270,3 +270,16 @@ def test_paused_animations_wait_for_the_page(tmp_path):
     assert 6 <= k <= 12 and x['a'][k - 1:k + 10] == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
     back = next(i for i in range(k + 10, 45) if x['a'][i] < 100)
     assert back - k >= 17 and x['a'][back:back + 10] == [90, 80, 70, 60, 50, 40, 30, 20, 10, 0]
+
+
+def test_replay_survives_redirect_loops(tmp_path):
+    """example.com -> www -> back -> www: the replay must start where the page ended up, not bounce forever."""
+    from motiontrack.web.recorder import _landed, _unlooped
+    def entry(url, status, to=''):
+        return {'request': {'method': 'GET', 'url': url}, 'response': {'status': status, 'redirectURL': to}}
+    a, w = 'https://example.com/', 'https://www.example.com/'
+    har = tmp_path / 'capture.har'
+    har.write_text(json.dumps({'log': {'entries': [entry(a, 308, w), entry(w, 307, a), entry(a, 308, w), entry(w, 200), entry(w + 'x.css', 304)]}}), encoding='utf-8')
+    assert _landed(str(har), a) == w and _landed(str(har), w) == w and _landed(str(har), 'https://other.com/') == 'https://other.com/'
+    left = json.loads(Path(_unlooped(str(har), str(tmp_path))).read_text(encoding='utf-8'))['log']['entries']
+    assert [(e['request']['url'], e['response']['status']) for e in left] == [(a, 308), (a, 308), (w, 200), (w + 'x.css', 304)]

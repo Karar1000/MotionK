@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urljoin
 
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
@@ -282,7 +283,7 @@ async def _record_page_async(
 
         page = await ctx.new_page()
         if har_replay_path and os.path.isfile(har_replay_path):
-            await page.route_from_har(har_replay_path, update=False)
+            await page.route_from_har(_unlooped(har_replay_path, out_dir), update=False)
             if har_dest and os.path.abspath(har_replay_path) != os.path.abspath(har_dest):
                 shutil.copyfile(har_replay_path, har_dest)
 
@@ -486,6 +487,37 @@ def record_page(url, out_dir, **kwargs):
     return asyncio.run(_record_page_async(url, out_dir, **kwargs))
 
 
+def _landed(har_path, url):
+    """Where the saved page really lives. Redirects between www and non-www, replayed from a file, can send the browser in a circle."""
+    seen, at = set(), url.split('#')[0]
+    for e in json.loads(Path(har_path).read_text(encoding='utf-8'))['log']['entries']:
+        r, u = e['response'], e['request']['url']
+        if u != at and u not in seen:
+            continue
+        if 300 <= r['status'] < 400 and r.get('redirectURL'):
+            seen.add(u)
+            at = urljoin(u, r['redirectURL'])
+        elif u == at:
+            return u if seen else url
+    return url
+
+
+def _unlooped(har_path, out_dir):
+    """The recording without redirects from an address that also answered with a page (sign-in bounces, www back and forth):
+    the replay would answer with the redirect every time and never arrive."""
+    har = json.loads(Path(har_path).read_text(encoding='utf-8'))
+    E = har['log']['entries']
+    key = lambda e: (e['request']['method'], e['request']['url'])
+    real = {key(e) for e in E if 200 <= e['response']['status'] < 300}
+    keep = [e for e in E if not (300 <= e['response']['status'] < 400 and e['response']['status'] != 304 and key(e) in real)]
+    if len(keep) == len(E):
+        return har_path
+    har['log']['entries'] = keep
+    out = os.path.join(out_dir, 'replayed.har')
+    Path(out).write_text(json.dumps(har), encoding='utf-8')
+    return out
+
+
 def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_limit=None, **kwargs):
     """Replay an existing Capture Bundle v1 directory into out_dir, optionally with an override."""
     bundle_dir = os.path.abspath(bundle_dir)
@@ -497,7 +529,7 @@ def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_
     ov = override if override is not None else replay.get('override')
 
     return record_page(
-        replay['url'],
+        _landed(har_path, replay['url']) if har_path and os.path.isfile(har_path) else replay['url'],
         out_dir,
         fps=replay['fps'],
         frame_count=min(replay['frame_count'], frame_limit or replay['frame_count']),

@@ -263,13 +263,31 @@ def misplaced(W, O, px=1.5):
     return sorted(([k, *worst[k]] for k in top), key=lambda v: -v[1])[:20]
 
 
-def scroll_inputs(seconds, fps, scroll, start=1.6, size=(1440, 900)):
-    """Wheel events like a person's: nothing until the page has settled, then notches of 100 px."""
+def scroll_inputs(seconds, fps, scroll, start=1.6, size=(1440, 900), glide=False):
+    """Wheel events like a person's: nothing until the page has settled, then notches of 100 px. `glide`: like a trackpad
+    instead, a few px every frame. A page that does not smooth its own scrolling jumps from notch to notch otherwise."""
     ev = [dict(frame=0, type='pointermove', x=size[0] // 2, y=size[1] // 2)]
+    if glide:
+        a, b = int(start * fps), int((seconds - .4) * fps)
+        soft = min(.12, 6 / max(b - a, 1))
+        at = [scroll * (u * u / (2 * soft) if u < soft else u - soft / 2 if u < 1 - soft else 1 - soft - (1 - u) ** 2 / (2 * soft)) / (1 - soft)
+              for u in ((i - a) / max(b - a, 1) for i in range(a, b + 1))]
+        return follow_scroll([0] * a + at, size)
     n, first, last = int(round(scroll / 100)), int(start * fps), int((seconds - 0.8) * fps)
     for k in range(n):
         ev.append(dict(frame=first + int(round(k * max(1, last - first) / max(1, n))), type='wheel', x=size[0] // 2, y=size[1] // 2,
                        deltaX=0, deltaY=100, deltaMode=0))
+    return ev
+
+
+def follow_scroll(places, size=(1440, 900)):
+    """Wheel events that take the page to these scroll positions, one per frame."""
+    ev, now = [dict(frame=0, type='pointermove', x=size[0] // 2, y=size[1] // 2)], 0
+    for i, y in enumerate(places):
+        d = int(round(y)) - now
+        if d:
+            ev.append(dict(frame=i, type='wheel', x=size[0] // 2, y=size[1] // 2, deltaX=0, deltaY=d, deltaMode=0))
+            now += d
     return ev
 
 

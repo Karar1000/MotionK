@@ -62,16 +62,23 @@ class Take:
 
 
 def _padded(p, vals):
-    """inset(5%) and inset(5% 10% round 18px) are the same shape written shorter: spell both out."""
-    out = []
+    """inset(5%) and inset(5% 10% round 18px) are the same shape written shorter: spell both out, each side in its own unit."""
+    rows = []
     for v in vals:
+        if v == 'none':
+            v = 'inset(0px)'
         if not v.startswith('inset('):
             return None
         a, _, r = v[6:-1].partition(' round ')
         a = a.split()
         a = (a * 4)[:4] if len(a) == 1 else a + a[:2] if len(a) == 2 else a + [a[1]] if len(a) == 3 else a
-        r = (r.split() or ['0px'])[:1]
-        out.append(_numbers('inset(' + ' '.join(x if x.strip('-0.') or '%' in x else '0%' for x in a).replace('0px', '0%') + ' round ' + r[0] + ')'))
+        rows.append(a + (r.split() or ['0px'])[:1])
+    zero = lambda x: not any(c in x for c in '123456789')
+    unit = lambda x: '%' if x.endswith('%') else 'px'
+    units = [next((unit(r[k]) for r in rows if not zero(r[k])), None) for k in range(5)]
+    side = next((u for u in units[:4] if u), '%')                      # a side that never moves goes with the others
+    units = [u or side for u in units[:4]] + [units[4] or 'px']
+    out = [_numbers('inset(' + ' '.join('0' + u if zero(x) else x for x, u in zip(r[:4], units)) + ' round ' + ('0' + units[4] if zero(r[4]) else r[4]) + ')') for r in rows]
     return out if len({o[0] for o in out}) == 1 else None
 
 

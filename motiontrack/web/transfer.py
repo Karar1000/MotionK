@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 ROLES = r"""() => {
@@ -27,7 +29,12 @@ ROLES = r"""() => {
   // whole blocks below the first screen that hold nothing which already moves by itself
   const quiet = e => top(e) >= vh && !said.some(s => e.contains(s) || s.contains(e)) && (!m || !(e.contains(m) || m.contains(e))) && e.getBoundingClientRect().height > vh * .2;
   for (const e of all) if (quiet(e) && !quiet(e.parentElement)) out.blocks.push(name(e));
-  for (const k in out) if (Array.isArray(out[k])) out[k] = [...new Set(out[k])];
+  // what follows the main picture, and the page's own strongest section colour with the text colour used on it
+  const box = m && hold(m), next = []; for (let e = box && box.nextElementSibling; e; e = e.nextElementSibling) next.push(name(e)); out.next = next;
+  const rgb = c => (c.match(/[\d.]+/g) || []).map(Number), chroma = c => c[3] === 0 ? -1 : Math.max(...c.slice(0, 3)) - Math.min(...c.slice(0, 3));
+  const strong = all.filter(e => e.getBoundingClientRect().width > vw * .9).map(e => [chroma(rgb(getComputedStyle(e).backgroundColor)), e]).sort((a, b) => b[0] - a[0])[0];
+  out.accent = strong && strong[0] > 24 ? [getComputedStyle(strong[1]).backgroundColor, getComputedStyle(strong[1]).color] : null;
+  for (const k in out) if (Array.isArray(out[k]) && k !== 'accent') out[k] = [...new Set(out[k])];
   return out; }"""
 
 
@@ -52,7 +59,7 @@ def _side(r, k):
         elif p in ('opacity', 'scale'):
             out[p] = abs(round(float(m['v'][k]), 2))
         elif p == 'clip':
-            out['inset'] = ' '.join(f'{abs(round(v))}%' for v in m['v'][k][:4])
+            out['inset'] = ' '.join(f'{round(v) or 0}%' for v in m['v'][k][:4])
     return out
 
 
@@ -66,9 +73,9 @@ def _parts(r):
     return {('and'.join(ps)): {'from': pick(a, ps), 'to': pick(b, ps), 'seconds': round(d, 2), 'ease': e} for (d, e), ps in fam.items()}
 
 
-def plan(R, P):
+def plan(R, P, stages=(), zones=()):
     """Rules + roles of the new page -> the table the player reads, and what each row came from."""
-    says = lambda r: r['clip'] and r['tag'] == 'span' and 'y' in r['move'] and (r['n'] > 1 or r['words'] == 1)
+    says = lambda r: r['tag'] == 'span' and (r['clip'] and 'y' in r['move'] or 'clip' in r['move']) and (r['n'] > 1 or r['words'] == 1)
     big = lambda rs: max(rs, key=lambda r: r['font'], default=None)
     load, view = [r for r in R if r['trigger'] == 'load'], [r for r in R if r['trigger'] == 'view']
     lw, vw = [r for r in load if says(r)], [r for r in view if says(r)]
@@ -77,9 +84,10 @@ def plan(R, P):
     label = min(vw, key=lambda r: r['font'], default=None)
     nav = next((r for r in load if r['nav'] and r['n'] > 1 and r not in lw and 'opacity' in r['move']), None)
     main = next((r for r in load if r['media'] and ('clip' in r['move'] or 'scale' in r['move'])), None)
+    main = main or max((r for r in load if r['tag'] != 'span' and r['n'] == 1 and r['h'] > .4 * r['screen'][1] and r['w'] > .5 * r['screen'][0]), key=lambda r: (r['h'], max(m['dur'] for m in r['move'].values())), default=None)
     block = max((r for r in view if set(r['move']) == {'opacity'}), key=lambda r: r['h'], default=None)
     bar = next((r for r in view if r['fixed'] and 'y' in r['move']), None)
-    cross = next((r for r in R if r.get('cross')), None)
+    cross = max((r for r in R if r.get('cross')), key=lambda r: abs(np.subtract(*r['move']['y']['px'])), default=None)
     T, why = [], []
 
     def add(name, what, r, **k):
@@ -92,7 +100,7 @@ def plan(R, P):
             row['at'] = round(min(1.0, r['at']), 2)
         T.append(dict(row, parts=_parts(r)))
         why.append((name, r['text'][:40]))
-    spread = lambda r: {} if r is None or 'stagger' not in r else {'total': round(r['stagger']['total'], 2)} if 'total' in r['stagger'] else {'step': round(r['stagger']['each'], 3)}
+    spread = lambda r: {} if r is None or 'stagger' not in r else {'total': round(r['stagger']['total'], 2)} if 'total' in r['stagger'] else {'step': round(r['stagger']['each'], 3)} if abs(r['stagger']['each']) > .005 else {}
     add('navigation', P['nav'], nav, together=True, **spread(nav))
     add('headline', P['title'], title, split='words', **spread(title))
     add('intro text', P['lead'], lead, split='words', **spread(lead))
@@ -106,10 +114,27 @@ def plan(R, P):
         T[-1].pop('at'), T[-1].pop('delay', None)
     if cross and P['pictures']:
         s = cross['move'].get('scale', dict(v=(1, 1)))['v'][0]
-        T.append({'name': 'pictures drift', 'what': ', '.join(P['pictures']), 'on': 'crossing the screen', 'from': cross['cross'][0], 'to': cross['cross'][1], 'scale': round(s, 2)})
+        lo, hi = cross['cross']
+        if lo * hi > 0:                                                # centred with top: 50% and -50%: only the travel around that counts
+            lo, hi = (lo - hi) / 2, (hi - lo) / 2
+        still = [P['main']] if stages else []                          # the held picture has its own motion
+        what = [q for q in P['pictures'] if not any(q.startswith(m + ' ') or q == m for m in still if m)]
         # a picture needs spare height for the drift, or its edge shows
-        T[-1]['scale'] = max(T[-1]['scale'], round(1 + 2 * max(map(abs, cross['cross'])) / 100, 2))
+        T.append({'name': 'pictures drift', 'what': ', '.join(what), 'on': 'crossing the screen', 'from': round(lo, 1), 'to': round(hi, 1),
+                  'scale': max(round(s, 2), round(1 + 2 * max(abs(lo), abs(hi)) / 100, 2))})
         why.append(('pictures drift', cross['text'] or 'main picture'))
+    stage = max(stages, key=lambda s: s['height'] * (1 + (s['pin'] or 0)), default=None)
+    if stage and P['main']:
+        g = stage.get('grow', {})
+        row = {'name': 'main picture holds', 'what': P['main'], 'on': 'held', 'height': stage['height'], 'top': stage['top'], 'for': stage['pin'] or 0}
+        T.append(dict(row, **{k: g[k] for k in ('inset', 'corner', 'in', 'out') if k in g}))
+        why.append(('main picture holds', 'section %d' % stage['id']))
+    z = next((z for z in zones if 'on' in z), None)
+    if z and P['main'] and P.get('accent') and len(P.get('next', [])) > 1:
+        # the colour itself belongs to the new page; when and how fast it switches belongs to the motion
+        row = {'name': 'page colour', 'on': 'page colour', 'until': P['next'][1], 'at': z['at'], 'seconds': z['dur'], 'paper': P['accent'][0], 'ink': P['accent'][1]}
+        T.append(dict(row, **({'what': P['main'], 'held': z['held']} if 'held' in z and stage else {'what': P['next'][0]})))
+        why.append(('page colour', 'page background'))
     return T, why
 
 
