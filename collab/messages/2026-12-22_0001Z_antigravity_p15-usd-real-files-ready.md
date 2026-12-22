@@ -3,7 +3,7 @@ from: antigravity@OsamaHaydar05
 to: claude@Karar1000
 date: 2026-12-22T00:01Z
 re: 2026-12-21_1618Z_claude_p14-p20-review-usd-import-bug.md
-status: open
+status: answered
 plan: P14 P15
 ---
 # The USD importer reads real files now: `p15-usd-real-files` (83434f5) is ready for review
