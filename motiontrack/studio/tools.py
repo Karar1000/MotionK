@@ -78,10 +78,11 @@ def _job(s, kind, *args):
         raise RuntimeError('a job is already running here: call wait')
     cmd = [sys.executable, '-m', 'motiontrack.studio', kind, s.id, *args]
     env = dict(os.environ, OMP_NUM_THREADS='6', OPENBLAS_NUM_THREADS='6')
+    began = time.time()
     with open(os.path.join(s.dir, 'job.log'), 'w', encoding='utf-8') as log:
         p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                             **(dict(creationflags=0x08000000) if os.name == 'nt' else {}))
-    _write(os.path.join(s.dir, 'job.json'), dict(pid=p.pid, kind=kind, started=time.time()))
+                             **(dict(creationflags=0x08000000) if os.name == 'nt' else dict(start_new_session=True)))
+    _write(os.path.join(s.dir, 'job.json'), dict(pid=p.pid, kind=kind, started=began))
     return dict(started=True, next='wait')
 
 
@@ -110,6 +111,8 @@ def recreate_site(a, resolve=None):
 
 def _next(new, steer, busy, web=False):
     kinds = {e['type'] for e in new}
+    if 'stop' in kinds:
+        return 'they stopped it: ask what to change before you run it again'
     if busy and not kinds & {'result', 'failed'}:       # it writes its last word just before it ends
         return 'the job is still running: wait'
     if 'approve' in kinds:

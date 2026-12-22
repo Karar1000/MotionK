@@ -17,6 +17,7 @@ CLI usage:
 import argparse
 import asyncio
 import base64
+import contextlib
 import datetime
 import json
 import os
@@ -44,6 +45,9 @@ _CHROMIUM_ARGS = [
     '--font-render-hinting=none',
     '--disable-background-timer-throttling',
 ]
+
+# Longest wait for one frame. On some pages (vercel.com scrolled to 1000 px) Chromium never hands back the next picture.
+STUCK_S = 60
 
 _HINTS_JS = r"""
 () => {
@@ -332,8 +336,17 @@ async def _record_page_async(
             if ours and not served:                  # or the original would be compared with itself
                 raise RuntimeError(f'the browser never asked for our copy of {url}')
 
+        stuck = []
+
+        async def soon(work, what):
+            try:
+                return await asyncio.wait_for(work, STUCK_S)
+            except asyncio.TimeoutError:
+                stuck.append(what)
+                raise RuntimeError(f'the browser stopped answering at {what}') from None
+
         if wait_fonts:
-            await page.evaluate('() => document.fonts ? document.fonts.ready : Promise.resolve()')
+            await soon(page.evaluate('() => document.fonts ? document.fonts.ready : Promise.resolve()'), 'the fonts')
         if is_http and network_idle_ms and network_idle_ms > 0:
             try:
                 await page.wait_for_load_state('networkidle', timeout=max(1000, int(network_idle_ms) * 5))
@@ -360,30 +373,30 @@ async def _record_page_async(
         # for the very first BeginFrame after navigation. Step before t=0 until it produces a picture.
         prev_png_bytes = None
         for w in range(10):
-            wr = await cdp.send('HeadlessExperimental.beginFrame', {
+            wr = await soon(cdp.send('HeadlessExperimental.beginFrame', {
                 'frameTimeTicks': base_ticks - (10 - w) * dt_ms,
                 'interval': dt_ms,
                 'screenshot': {'format': 'png'},
-            })
+            }), 'the first picture')
             if wr.get('screenshotData'):
                 prev_png_bytes = base64.b64decode(wr['screenshotData'])
                 break
 
         try:
             for i in range(int(frame_count)):
-                t_ms = i * dt_ms
-                await page.evaluate('(t) => window.__motionk && window.__motionk.setTime(t)', t_ms)
+                t_ms, at = i * dt_ms, f'frame {i} of {int(frame_count)}'
+                await soon(page.evaluate('(t) => window.__motionk && window.__motionk.setTime(t)', t_ms), at)
 
                 # Deterministically step CSS/WAAPI animations on the exact frame clock so
                 # Chromium's per-process TimeClamper (0.1 ms jitter) cannot cause pixel diffs.
-                await page.evaluate('(t) => window.__motionk && window.__motionk.step(t)', t_ms)
+                await soon(page.evaluate('(t) => window.__motionk && window.__motionk.step(t)', t_ms), at)
 
-                await page.evaluate('(t) => { if (window.__motionkSeek) window.__motionkSeek(t); }', t_ms)
-                res = await cdp.send('HeadlessExperimental.beginFrame', {
+                await soon(page.evaluate('(t) => { if (window.__motionkSeek) window.__motionkSeek(t); }', t_ms), at)
+                res = await soon(cdp.send('HeadlessExperimental.beginFrame', {
                     'frameTimeTicks': base_ticks + t_ms,
                     'interval': dt_ms,
                     **({'screenshot': {'format': 'png'}} if pictures else {}),       # only the numbers are wanted: the page still draws, nothing is saved
-                })
+                }), at)
                 b64 = res.get('screenshotData')
                 if not pictures:
                     png_bytes = None
@@ -400,9 +413,9 @@ async def _record_page_async(
                     Path(frames_dir, f'{i:06d}.png').write_bytes(png_bytes)
 
                 if watch:
-                    watched.append(await page.evaluate('() => window.__motionkWatch.read()'))
+                    watched.append(await soon(page.evaluate('() => window.__motionkWatch.read()'), at))
                 if hints_fh is not None:
-                    h = await page.evaluate(_HINTS_JS)
+                    h = await soon(page.evaluate(_HINTS_JS), at)
                     els = h['elements']
                     if hints_diff_only:
                         els, prev_elements = _filter_changed_elements(els, prev_elements)
@@ -438,8 +451,12 @@ async def _record_page_async(
                 await asyncio.gather(*pending_inputs, return_exceptions=True)
             if hints_fh is not None:
                 hints_fh.close()
-            await ctx.close()
-            await browser.close()
+            if stuck:                                # it may not answer this either
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(browser.close(), 10)
+            else:
+                await ctx.close()
+                await browser.close()
 
     # Write inputs.jsonl
     with open(os.path.join(out_dir, 'inputs.jsonl'), 'w', encoding='utf-8') as fh:

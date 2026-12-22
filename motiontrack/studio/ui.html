@@ -49,7 +49,7 @@ body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.
 #moves{overflow:auto;border-bottom:1px solid var(--line);padding:6px 8px}
 #moves button{display:block;width:100%;text-align:left;border-color:transparent;padding:7px 8px;overflow-wrap:anywhere}#moves button:hover{background:#242424}
 #moves button.on{background:#2b2b2b}#moves small{display:block;font-size:13px;color:var(--dim)}
-@media(max-width:860px){body{overflow:auto}main{grid-template-columns:1fr}#left{height:78vh}aside{border-left:0;border-top:1px solid var(--line);grid-template-rows:auto auto auto auto}body{grid-template-rows:auto auto}aside,body.site aside{display:block}#moves,#log{max-height:60vh}}
+@media(max-width:860px){body{overflow:auto}main{grid-template-columns:1fr}#left{height:78vh}aside{border-left:0;border-top:1px solid var(--line);grid-template-rows:auto auto auto auto}body{grid-template-rows:auto auto}aside,body.site aside{display:block}#moves,#log{max-height:60vh}header{flex-wrap:wrap}#state{margin-left:0;flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style>
 <header>
@@ -57,6 +57,7 @@ body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.
   <select id="pick" aria-label="Session"></select>
   <select id="takes" aria-label="Take"></select>
   <button id="add">Add a website</button>
+  <button id="stop" hidden>Stop</button>
   <div id="state" role="status"><i></i><span></span></div>
 </header>
 <main>
@@ -142,9 +143,10 @@ function mark(p,c,a,b,n){const s=26*c[2]/take.f*(take.W/1920);const at=(u,v,w=0)
 let box={x:0,y:0,k:1}
 function fit(cv){const d=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!=Math.round(w*d)||cv.height!=Math.round(h*d)){cv.width=Math.round(w*d);cv.height=Math.round(h*d)}const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return[g,w,h]}
 // --- websites: original and ours, side by side
-const WHY=[['NAME_NOT_RESOLVED','There is no website at this address.'],['INTERNET_DISCONNECTED','This computer is not online.'],['ERR_CERT|ERR_SSL','The website has no valid security certificate.'],['net::ERR','The website did not answer.'],['Timeout','The website took too long to load.']]
+const WHY=[['NAME_NOT_RESOLVED','There is no website at this address.'],['INTERNET_DISCONNECTED','This computer is not online.'],['stopped answering','The browser froze on this website. A shorter recording or less scrolling may get past it.'],['ERR_SSL_PROTOCOL','The website does not use https. Type http:// in front of the address.'],['ERR_CERT|ERR_SSL','The website has no valid security certificate.'],['net::ERR','The website did not answer.'],['Timeout','The website took too long to load.']]
+const DIED='It stopped before it was done, without saying why. Try again.'
 const plain=t=>(WHY.find(w=>RegExp(w[0]).test(t))||[,t.split(/\s*Call log/)[0]])[1]
-const failed=()=>{const e=events.filter(e=>e.type=='failed'||e.type=='result').pop();return e&&e.type=='failed'&&plain(e.text)}
+const failed=()=>{const e=events.filter(e=>['failed','result','stop'].includes(e.type)).pop();return S.ended?DIED:e&&(e.type=='stop'?'You stopped it.':e.type=='failed'&&plain(e.text))}
 function drawSite(){
   const[g,w,h]=fit(view),{W,H}=S.meta,two=mode=='both',gap=12,wide=Math.min((w-gap)/2/W,(h-26)/H),tall=Math.min(w/W,(h-56)/2/H),pile=two&&tall>wide*1.1,k=two?(pile?tall:wide):Math.min(w/W,(h-26)/H)
   const x=(w-(two&&!pile?2*W*k+gap:W*k))/2,y=26+(h-26-(pile?2*H*k+30:H*k))/2
@@ -248,6 +250,7 @@ $('#say').onsubmit=e=>{e.preventDefault();const t=$('#text').value.trim();if(!t|
 // --- a website the person adds
 $('#add').onclick=()=>{$('#bad').textContent='';$('#new').showModal();$('#url').select()}
 $('#no').onclick=()=>$('#new').close()
+$('#stop').onclick=async e=>{e.target.disabled=true;await fetch(`/api/s/${sid}/stop`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});e.target.disabled=false;poll()}
 $('#site').onsubmit=async e=>{
   e.preventDefault();const bad=t=>$('#bad').textContent=t,[secs,down,from]=['#secs','#down','#from'].map(q=>$(q).valueAsNumber);bad('')
   if(!$('#url').value.trim())return bad('Type the address of the website.')
@@ -264,14 +267,14 @@ function words(e){
   switch(e.type){case'say':return e.text;case'ask':return e.text;case'answer':return e.text||e.option;case'note':return web?`${e.element||'Here'}, at ${(e.frame/S.fps).toFixed(2)} s: ${e.text}`:`Frame ${e.frame}: ${e.text}`
   case'ignore':return`Ignore this area (from frame ${e.frame})`;case'unignore':return'Use that area again';case'lens':return e.mm?`The lens is ${e.mm} mm`:'I do not know the lens'
   case'check':return e.verdict=='sticks'?`It sticks (frame ${e.frame})`:`It slides (frame ${e.frame})`;case'approve':return`Take ${e.take} is good`
-  case'result':return e.kind=='web'?`Take ${e.take} is ready. ${e.moving} things move. ${e.off_percent==null?'Almost all of the picture is video or canvas, so it could not be compared.':`A typical frame is ${e.off_percent<.01?'under 0.01':e.off_percent}% off, the worst ${e.worst_percent}%.`}`:`Take ${e.take} is ready: ${e.lens_mm} mm lens, ${e.frames_solved} frames, ${e.error_px} px off on average.`;case'failed':return`That did not work. ${plain(e.text)}`;case'export':return`Exported take ${e.take} as ${e.path.split(/[\\/]/).pop()}`}
+  case'result':return e.kind=='web'?`Take ${e.take} is ready. ${e.moving} things move. ${e.off_percent==null?'Almost all of the picture is video or canvas, so it could not be compared.':`A typical frame is ${e.off_percent<.01?'under 0.01':e.off_percent}% off, the worst ${e.worst_percent}%.`}`:`Take ${e.take} is ready: ${e.lens_mm} mm lens, ${e.frames_solved} frames, ${e.error_px} px off on average.`;case'failed':return`That did not work. ${plain(e.text)}`;case'stop':return'Stop';case'export':return`Exported take ${e.take} as ${e.path.split(/[\\/]/).pop()}`}
 }
 function side(){
   const L=$('#log'),down=L.scrollHeight-L.scrollTop-L.clientHeight<60;L.replaceChildren(...events.filter(e=>e.type!='progress'&&!(S.question&&S.question.id==e.id)).map(e=>{const d=el('div',{className:e.who});d.append(words(e)||'');if(e.who=='agent'&&e.frame!=null)d.append(' ',el('button',{className:'go',textContent:`Show frame ${e.frame}`,onclick:()=>goto(e.frame)}));return d}));if(down)L.scrollTop=L.scrollHeight
   const q=S.question,A=$('#ask');if(A.dataset.q!=(q?q.id:'')){A.dataset.q=q?q.id:'';A.hidden=!q;if(q){A.replaceChildren(el('p',{textContent:q.text}),el('div',{className:'o'},...q.options.map(o=>el('button',{textContent:o,onclick:()=>send({type:'answer',to:q.id,option:o})}))));if(q.frame!=null)goto(q.frame)}}
   $('#text').placeholder=q?'Or type your own answer':'Tell the agent something'
-  const st=$('#state'),p=[...events].reverse().find(e=>e.type=='progress'),t=st.lastChild;st.className=q?'you':S.job?'busy':''
-  t.textContent=q?'Your turn: the agent has a question':S.job?`${p?p.text:'Working'}${p?` (${Math.round(p.frac*100)}%)`:''}`:S.listening?'The agent is waiting for you':'The agent is not listening right now. It reads this when it is back.'
+  $('#stop').hidden=!S.job;const st=$('#state'),p=[...events].reverse().find(e=>e.type=='progress'),t=st.lastChild;st.className=q?'you':S.job?'busy':''
+  t.textContent=q?'Your turn: the agent has a question':S.job?`${p?p.text:'Working'}${p?` (${Math.round(p.frac*100)}%)`:''}`:S.ended?DIED:S.listening?'The agent is waiting for you':'The agent is not listening right now. It reads this when it is back.'
   facts()
 }
 function facts(){
@@ -293,12 +296,12 @@ let busy=false
 async function poll(){
   if(!sid||busy)return;busy=true;const g=gen
   try{const d=await get(`/api/s/${sid}?after=${events.length}`);if(g!=gen)return
-    const first=!S,more=d.events.length,was=S&&JSON.stringify([S.steer,S.job,S.listening,S.question&&S.question.id]);events.push(...d.events);S=d;if(take&&web)d.meta.frames=take.frames
+    const first=!S,more=d.events.length,was=S&&JSON.stringify([S.steer,S.job,S.ended,S.listening,S.question&&S.question.id]);events.push(...d.events);S=d;if(take&&web)d.meta.frames=take.frames
     if(first){web=d.meta.web;document.body.classList.toggle('site',web);$('#hint').textContent=web?SITE:HINT[tool];$('#moves').replaceChildren();view.setAttribute('aria-label',web?'The original site and our version':'Footage with the tracking drawn on it')}
     if(first){document.title=`${d.meta.title} · MotionK`;if(!web)imgs=d.meta.frames.map((f,n)=>{const m=new Image();m.onload=()=>n==i&&draw();m.src=`/api/s/${sid}/frame/${f}`;return m})}
     const newest=d.takes[d.takes.length-1];if(newest&&(first||newest!=$('#takes').dataset.n)){const T=$('#takes');T.dataset.n=newest;T.replaceChildren(...d.takes.map(n=>el('option',{value:n,textContent:`Take ${n}`})));T.value=newest;await loadTake(newest)}
     $('#takes').hidden=!d.takes.length
-    if(first||more||was!=JSON.stringify([S.steer,S.job,S.listening,S.question&&S.question.id])){side();draw()}
+    if(first||more||was!=JSON.stringify([S.steer,S.job,S.ended,S.listening,S.question&&S.question.id])){side();draw()}
   }catch(e){if(g==gen){$('#state').className='';$('#state').lastChild.textContent=`Lost contact with MotionK (${e.message})`}}finally{busy=false}
 }
 async function open(id){gen++;play(false);sid=id;S=take=curves=null;events=[];imgs=[];ours=[];sel=[];boxAt={};marks=[];i=0;busy=false;pop.hidden=true;$('#takes').dataset.n='';$('#ask').dataset.q='x';location.hash=id;$('#pick').value=id;await poll()}

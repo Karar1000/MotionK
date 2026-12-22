@@ -1,9 +1,14 @@
 """MotionK Studio: the shared session, what the page may send, the agent's tools, and the exported camera."""
 import json
+import os
+import signal
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -90,11 +95,13 @@ def test_page_only_talks_to_itself(shot):
 def test_a_person_can_add_a_website(tmp_path, monkeypatch):
     monkeypatch.setenv('MOTIONK_WORKSPACE', str(tmp_path))
     for typed, url in (('example.com', 'https://example.com'), (' http://a.example/b?c=1 ', 'http://a.example/b?c=1'),
-                       ('localhost:3000/x', 'http://localhost:3000/x'), ('Example.com:8080', 'https://Example.com:8080')):
+                       ('localhost:3000/x', 'http://localhost:3000/x'), ('Example.com:8080', 'https://Example.com:8080'),
+                       ('192.168.1.20:3000', 'http://192.168.1.20:3000'), ('[::1]:5173', 'http://[::1]:5173'), ('app.localhost', 'http://app.localhost'),
+                       ('https://10.0.0.5', 'https://10.0.0.5'), ('http://devbox', 'http://devbox'), ('8.8.8.8', 'https://8.8.8.8')):
         assert server.web_address(typed) == url
     ran = []
     monkeypatch.setattr(tools, '_job', lambda s, *a: ran.append((s.id, *a)))
-    for bad in (dict(), dict(url='hello'), dict(url='file:///c:/x'), dict(url='javascript:alert(1)'), dict(url='two words.com'),
+    for bad in (dict(), dict(url='hello'), dict(url='file:///c:/x'), dict(url='javascript:alert(1)'), dict(url='two words.com'), dict(url='https://.'),
                 dict(url='http://me:secret@a.example'), dict(url='a.example', seconds=99), dict(url='a.example', start=5.5), dict(url='a.example', scroll='x')):
         with pytest.raises(ValueError):
             server.add_site(bad)
@@ -102,6 +109,32 @@ def test_a_person_can_add_a_website(tmp_path, monkeypatch):
     got = server.add_site(dict(url='www.a.example', seconds=8, scroll=0, start=2))
     assert ran == [(got['session'], 'recreate', '--seconds=8.0', '--scroll=0', '--start=2.0')]
     assert store.Session(got['session']).meta['source']['url'] == 'https://www.a.example'
+
+
+def test_a_job_that_dies_or_is_stopped_says_so(tmp_path, monkeypatch):
+    monkeypatch.setenv('MOTIONK_WORKSPACE', str(tmp_path))
+    monkeypatch.setattr(tools, 'subprocess', SimpleNamespace(DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT, Popen=lambda cmd, **k: subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], **k)))
+    s = store.Session.create('https://a.example')
+    state = lambda: (bool(server.running(s)), server.ended(s, s.events()))
+    tools.recreate_site(dict(session=s.id))
+    assert server.running(s)
+    server.stop(s)
+    for _ in range(50):
+        if not server.running(s):
+            break
+        time.sleep(0.1)
+    assert state() == (False, False)                                       # stopped on purpose: nothing more to say
+    got = tools.wait(dict(session=s.id, seconds=0))
+    assert [e['type'] for e in got['new']] == ['stop'] and 'stopped' in got['next']
+    with pytest.raises(ValueError):
+        server.stop(s)
+    tools.recreate_site(dict(session=s.id))
+    os.kill(server.running(s)['pid'], signal.SIGTERM)                      # nobody meant this one
+    for _ in range(50):
+        if not server.running(s):
+            break
+        time.sleep(0.1)
+    assert state() == (False, True)
 
 
 def test_take_and_usd_give_back_the_same_picture(tmp_path):

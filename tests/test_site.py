@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from motiontrack.studio import server, site, store, tools
-from motiontrack.web import replica
+from motiontrack.web import recorder, replica
 
 PAGE = '''<!doctype html><html><head><style>
 body{margin:0;height:2400px;background:#fff;font:20px sans-serif}
@@ -55,6 +55,15 @@ def test_a_finished_job_is_not_mistaken_for_another_program():
     assert server.alive(os.getpid()) and server.alive(os.getpid(), time.time())
     if os.name == 'nt':
         assert not server.alive(os.getpid(), time.time() - 1e6)     # that number belonged to something older
+
+
+def test_a_page_that_freezes_the_browser_is_given_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(recorder, 'STUCK_S', 2)
+    (tmp_path / 'p.html').write_text('<body>hi<script>requestAnimationFrame(function f(t){ if (performance.now() > 300) for(;;); requestAnimationFrame(f) })</script>')
+    began = time.time()
+    with pytest.raises(RuntimeError, match=r'stopped answering at frame \d+ of 30'):
+        recorder.record_page((tmp_path / 'p.html').as_uri(), str(tmp_path / 'out'), fps=30, frame_count=30, viewport=(400, 300), collect_hints=False)
+    assert time.time() - began < 40
 
 
 def test_a_site_is_rebuilt_without_its_scripts_and_matches(tmp_path, monkeypatch):
