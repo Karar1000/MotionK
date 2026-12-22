@@ -204,3 +204,49 @@ def tell(r):
         s.append('plays without snaps, stillness or empty frames' if not r['faults'] else f'{len(r["faults"])} places to look at')
         s += [f'  {k} at {a} s' + (f' to {b} s' if b != a else '') + f' ({m})' for k, a, b, m in r['faults']]
     return '\n'.join(s) + f'\n{r["seconds"]} s in all'
+
+
+def film(video, sounds, marks, name, project=PROJECT, fps=60, size=(1920, 1080)):
+    """A finished film on its own timeline: the picture on top, one track per sound, a marker per scene.
+
+    sounds [(track name, file)], marks [(seconds, name)]. Everything is read back from Resolve; returns what is there.
+    """
+    app = connect()
+    if app is None:
+        raise RuntimeError('DaVinci Resolve Studio is not running, or its scripting is switched off (Preferences > System > General)')
+    pm = app.GetProjectManager()
+    pr = pm.GetCurrentProject()
+    if pr is None or pr.GetName() != project:
+        pr = pm.LoadProject(project) or pm.CreateProject(project)
+    if pr is None:
+        raise RuntimeError(f'could not open the project "{project}"')
+    mp = pr.GetMediaPool()
+    mp.SetCurrentFolder(mp.GetRootFolder())
+    old = [t for t in (pr.GetTimelineByIndex(i + 1) for i in range(pr.GetTimelineCount())) if t and t.GetName() == name]
+    if old:
+        mp.DeleteTimelines(old)
+    items = []
+    for f in [video] + [s for _, s in sounds]:
+        f = os.path.abspath(f)
+        have = next((m for m in mp.GetRootFolder().GetClipList() if os.path.normcase(m.GetClipProperty('File Path') or '') == os.path.normcase(f)), None)
+        items.append(have or mp.ImportMedia([f])[0])
+    tl = mp.CreateEmptyTimeline(name)
+    pr.SetCurrentTimeline(tl)
+    tl.SetSetting('useCustomSettings', '1')
+    for k, v in (('timelineFrameRate', f'{fps:g}'), ('timelineResolutionWidth', str(size[0])), ('timelineResolutionHeight', str(size[1]))):
+        tl.SetSetting(k, v)
+    while tl.GetTrackCount('audio') < len(sounds):
+        tl.AddTrack('audio', 'stereo')
+    start = tl.GetStartFrame()
+    mp.AppendToTimeline([{'mediaPoolItem': items[0], 'mediaType': 1, 'trackIndex': 1, 'recordFrame': start}])
+    for i, ((n, _), it) in enumerate(zip(sounds, items[1:]), 1):
+        mp.AppendToTimeline([{'mediaPoolItem': it, 'mediaType': 2, 'trackIndex': i, 'recordFrame': start}])
+        tl.SetTrackName('audio', i, n)
+    tl.SetTrackName('video', 1, 'Film')
+    for t, n in marks:
+        tl.AddMarker(round(t * fps), 'Purple', n, '', 1)
+    pm.SaveProject()
+    got = {(k, i): [(c.GetStart() - start, c.GetDuration()) for c in tl.GetItemListInTrack(k, i) or []]
+           for k in ('video', 'audio') for i in range(1, tl.GetTrackCount(k) + 1)}
+    return {'timeline': tl.GetName(), 'fps': tl.GetSetting('timelineFrameRate'), 'size': (tl.GetSetting('timelineResolutionWidth'), tl.GetSetting('timelineResolutionHeight')),
+            'tracks': got, 'marks': {k: v['name'] for k, v in (tl.GetMarkers() or {}).items()}}
