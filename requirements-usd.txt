@@ -1,0 +1,3 @@
+# Optional: Pixar's USD library. Reads .usdc / .usdz and USD files with references, variants or value clips, and
+# writes .usdc. Plain self-contained .usda files work without it.
+usd-core>=25.8

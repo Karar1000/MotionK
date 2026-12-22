@@ -3,8 +3,9 @@
 Generates a clean, self-contained .usda stage readable by Houdini, Blender, Unreal, and usdview:
   - Stage metadata: `upAxis = "Y"`, `metersPerUnit`, `timeCodesPerSecond`, `startTimeCode`, `endTimeCode`
   - `object3d` entities -> `def Xform "<name>"` with `xformOp:translate`, `xformOp:orient` (quatf w,x,y,z), `xformOp:scale`
-  - `camera` entities   -> `def Camera "<name>"` with `focalLength`, `horizontalAperture`, `verticalAperture`
-    and their offsets, in tenths of a scene unit as USD defines them
+  - `camera` entities   -> `def Camera "<name>"` with `focalLength` (animated by a `focal_length` channel),
+    `horizontalAperture`, `verticalAperture` and their offsets, in tenths of a scene unit as USD defines them
+  - `parent` -> nested prims; a parent of any other kind (`group`, `light`, ...) becomes an Xform
 
 Zero external dependencies beyond numpy.
 """
@@ -15,6 +16,7 @@ import numpy as np
 
 from ..spec.curves import eval_keys
 from ..spec.io import arr
+from .camera import lens_mm, with_ancestors, zoom_mm
 
 
 def _prim_name(name):
@@ -25,8 +27,8 @@ def _prim_name(name):
     return s
 
 
-def _fmt(v):
-    return f'{float(v):.6g}'
+def _fmt(v, digits=6):
+    return f'{float(v):.{digits}g}'
 
 
 def _sample_channel(ch, doc, fps):
@@ -84,10 +86,16 @@ def to_usda(doc):
         by_target.setdefault(ch.get('target'), {})[ch.get('property')] = ch
 
     entities = doc.get('entities', {})
-    for name, ent in entities.items():
+    exported = with_ancestors(entities)
+    kids = {}
+    for name in exported:
+        parent = entities[name].get('parent')
+        kids.setdefault(parent if parent in entities else None, []).append(name)
+
+    def write(name, pad):
+        """Append the prim of one entity, with its children inside it."""
+        ent, lines = entities[name], []
         kind = ent.get('kind')
-        if kind not in ('object3d', 'camera'):
-            continue
         usd_type = 'Camera' if kind == 'camera' else 'Xform'
         pname = _prim_name(name)
         lines.append(f'def {usd_type} "{pname}"')
@@ -111,17 +119,17 @@ def to_usda(doc):
         if 'rotation' in ch_map:
             t, v = _sample_channel(ch_map['rotation'], doc, fps)
             if t is not None and len(t):
-                # MotionK quat is [x, y, z, w]; USD quatf is (w, x, y, z)
+                # MotionK quat is [x, y, z, w]; USD quatf is (w, x, y, z), used as written: rounding makes it scale
                 ops.append('"xformOp:orient"')
                 if len(t) == 1:
                     x, y, z, w = v[0]
-                    lines.append(f'    quatf xformOp:orient = ({_fmt(w)}, {_fmt(x)}, {_fmt(y)}, {_fmt(z)})')
+                    lines.append(f'    quatf xformOp:orient = ({_fmt(w, 9)}, {_fmt(x, 9)}, {_fmt(y, 9)}, {_fmt(z, 9)})')
                 else:
                     lines.append('    quatf xformOp:orient.timeSamples = {')
                     for ti, vi in zip(t, v):
                         fc = f_off + ti * fps
                         x, y, z, w = vi
-                        lines.append(f'        {_fmt(fc)}: ({_fmt(w)}, {_fmt(x)}, {_fmt(y)}, {_fmt(z)}),')
+                        lines.append(f'        {_fmt(fc)}: ({_fmt(w, 9)}, {_fmt(x, 9)}, {_fmt(y, 9)}, {_fmt(z, 9)}),')
                     lines.append('    }')
 
         if 'scale' in ch_map:
@@ -157,12 +165,16 @@ def to_usda(doc):
         if kind == 'camera':
             # USD states focal length, apertures and offsets in tenths of a scene unit (Blender and Solaris follow this)
             lens = ent.get('lens') or {}
-            w_px, h_px = (float(x) for x in lens.get('image_px') or lens.get('sensor_mm') or (1920, 1080))
-            h_ap = float((lens.get('sensor_mm') or [36.0])[0])
-            focal = float(lens['fx']) * h_ap / w_px if 'fx' in lens else float(lens.get('focal_length_mm', h_ap))
-            v_ap = focal * h_px / float(lens['fy']) if 'fy' in lens else h_ap * h_px / w_px
+            focal, h_ap, v_ap, w_px, h_px = lens_mm(lens)
             tenths = 0.01 / mpu                                  # millimetres -> tenths of a scene unit
-            lines.append(f'    float focalLength = {_fmt(focal * tenths)}')
+            t, v = _sample_channel(ch_map['focal_length'], doc, fps) if 'focal_length' in ch_map else (None, None)
+            zoom = zoom_mm(ch_map['focal_length'], v, lens) if t is not None and len(t) else [focal]
+            if len(zoom) == 1:
+                lines.append(f'    float focalLength = {_fmt(zoom[0] * tenths)}')
+            else:
+                lines.append('    float focalLength.timeSamples = {')
+                lines += [f'        {_fmt(f_off + ti * fps)}: {_fmt(f * tenths)},' for ti, f in zip(t, zoom)]
+                lines.append('    }')
             lines.append(f'    float horizontalAperture = {_fmt(h_ap * tenths)}')
             lines.append(f'    float verticalAperture = {_fmt(v_ap * tenths)}')
             if 'cx' in lens:                                     # principal point off centre; pixel centres on integers
@@ -173,8 +185,16 @@ def to_usda(doc):
                 lines.append(f'    float verticalApertureOffset = {_fmt(off * tenths)}')
             lines.append(f'    float2 clippingRange = ({_fmt(lens.get("near", 0.01))}, {_fmt(lens.get("far", 1000.0))})')
 
-        lines.append('}')
-        lines.append('')
+        out.extend(pad + l for l in lines)
+        for kid in kids.get(name, ()):
+            out.append('')
+            write(kid, pad + '    ')
+        out.append(pad + '}')
+
+    out = lines
+    for name in kids.get(None, ()):
+        write(name, '')
+        out.append('')
 
     return '\n'.join(lines)
 
