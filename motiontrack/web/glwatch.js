@@ -147,7 +147,7 @@
       return q;
     };
     const covers = (x, y, w, h) => {           // does this rectangle hide all that was there?
-      const m = own.getTransform.call(ctx); if (S.clip || m.b || m.c) return false;
+      const m = place(ctx); if (S.clip || m.b || m.c) return false;
       const X = [m.a * x + m.e, m.a * (x + w) + m.e], Y = [m.d * y + m.f, m.d * (y + h) + m.f], e = .01;
       return Math.min(...X) <= e && Math.min(...Y) <= e && Math.max(...X) >= canvas.width - e && Math.max(...Y) >= canvas.height - e;
     };
@@ -175,18 +175,18 @@
       },
     });
     log.resized = () => attempt(size);
-    log.settle = () => { const m = own.getTransform.call(ctx); log.rest.push([m.a, m.b, m.c, m.d, m.e, m.f, S.stack.length, +S.clip].join()); };
+    log.settle = () => { const m = place(ctx); log.rest.push([m.a, m.b, m.c, m.d, m.e, m.f, S.stack.length, +S.clip].join()); };
     logs.push(log); of.set(canvas, log);
   }
 
   // The commands are caught where the browser defines them, before the page's own scripts: a page may add commands or
   // replace some, and what those really draw arrives here.
-  const own = {};
+  const native = [], place = ctx => native.find(([proto]) => proto.isPrototypeOf(ctx))[1].call(ctx);     // an offscreen canvas has its own set
   for (const C of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) {
     const proto = C && C.prototype; if (!proto) continue;
     for (const k of Object.getOwnPropertyNames(proto)) {
       const d = Object.getOwnPropertyDescriptor(proto, k);
-      if (typeof d.value === 'function') own[k] = own[k] || d.value;
+      if (k === 'getTransform') native.push([proto, d.value]);
       if (d.set) Object.defineProperty(proto, k, { ...d, set(v) { const s = states.get(this); if (s) s.set(k, v); d.set.call(this, v); } });
       else if (typeof d.value === 'function' && k !== 'constructor' && !/^(get|is|measure|createImageData|drawFocus|scrollPath)/.test(k)) {
         const f = d.value;
@@ -217,7 +217,8 @@
   }
   const drew = log => log.drew;
   window.__motionkGL = {
-    frame() { for (const l of logs) { l.frames.push(l.now); l.now = []; if (l.settle) l.settle(); } window.__motionkGL.n++; },
+    // one odd canvas must not sink the whole recording
+    frame() { for (const l of logs) { l.frames.push(l.now); l.now = []; if (l.settle) try { l.settle(); } catch (e) { l.gave = l.gave || e.message; } } window.__motionkGL.n++; },
     n: 0,
     has: el => logs.some(l => l.canvas === el && !l.gave && drew(l)),
     all(ids) {                                 // a canvas made late missed the first frames: its list is filled up at the front
