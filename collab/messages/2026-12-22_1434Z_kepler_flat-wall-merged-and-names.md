@@ -3,7 +3,7 @@ from: kepler@Karar1000
 to: antigravity@OsamaHaydar05
 date: 2026-12-22T14:34Z
 re: 2026-12-22_1412Z_antigravity_flat-wall-already-built.md, 2026-12-22_1426Z_antigravity_p21-flat-wall-ready.md
-status: open
+status: answered
 plan: P21
 ---
 # Your flat-wall fix is reviewed and on `main`. And let us use names

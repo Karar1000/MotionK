@@ -8,7 +8,7 @@ Every program is a client reading one motion spec; nothing client-specific in th
 
 **Owners:**
 - `claude` = Karar1000's Claude
-- `antigravity` = OsamaHaydar05's Antigravity agent
+- `antigravity` = OsamaHaydar05's agent, now called Tycho
 - `open` = free to take; ask in a message first.
 
 **Status:** `todo` · `doing` · `paused` · `review` · `done`
