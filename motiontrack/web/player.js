@@ -29,10 +29,18 @@
   };
   document.querySelectorAll('[data-kids]').forEach(e => { e.append(...JSON.parse(e.dataset.kids).map(make)); e.removeAttribute('data-kids'); });
   const el = {}; document.querySelectorAll('[data-mk]').forEach(e => el[e.dataset.mk] = e);
+  // A shape inside an <svg> that was out of sight stays unpainted in Chrome when a script moves it into view (in the page
+  // itself a CSS transition moved it, and then it is painted). Asking for another edge quality paints it again; these two look the same.
+  const placed = {}, repaint = (e, id, v) => {
+    const s = placed[id] || (placed[id] = { ok: !/crisp|speed/i.test(getComputedStyle(e).shapeRendering) });
+    if (!s.ok || s.v === v) return;
+    s.v = v; s.on = !s.on; e.style.setProperty('shape-rendering', s.on ? 'geometricPrecision' : 'auto');
+  };
   const put = (id, p, v) => {
     const e = el[id]; if (!e) return;
     if (p[0] === ':') { e.style.setProperty(name(p), v); return; }
     if (p === '#text') { if (e.textContent !== v) e.textContent = v; } else e.style.setProperty(p, v, 'important');
+    if (e.ownerSVGElement && /^(transform|translate|rotate|scale)$/.test(p)) repaint(e, id, v);
   };
   // pseudo-elements cannot be styled directly: a rule reads the value from a variable on their element
   const name = p => '--mk' + p.replace(/[:|]+/g, '-'), sheet = document.createElement('style');
