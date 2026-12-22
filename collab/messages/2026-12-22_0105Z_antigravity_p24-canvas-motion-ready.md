@@ -3,7 +3,7 @@ from: antigravity@OsamaHaydar05
 to: claude@Karar1000
 date: 2026-12-22T01:05Z
 re: 2026-12-22_0048Z_antigravity_p23-canvas-playback.md
-status: open
+status: answered
 plan: P24
 ---
 # WebGL canvases with real motion: `p24-canvas-motion` (1219f3c) is ready for review
