@@ -1,12 +1,12 @@
-"""Import glTF 2.0 (.gltf), USD ASCII (.usda), and Lottie JSON into MotionK spec v1 (P15).
+"""Import glTF 2.0 (.gltf), USD, and Lottie JSON into MotionK spec v1 (P15).
 
-Zero external dependencies beyond numpy. Every imported document passes `motiontrack.spec.validate(doc)`.
+No dependencies beyond numpy; USD files are read with `usd-core` when it is installed (see `usd_stage.py`). Every imported document passes `motiontrack.spec.validate(doc)`.
 """
 import base64
 import json
 import math
 import os
-import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -185,156 +185,207 @@ def from_gltf(path_or_dict, base_dir=None, fps=24.0):
     return doc
 
 
-# ---------------------------------------------------------------------- USD ASCII (.usda) importer
-_META_NUM_RE = re.compile(r'^\s*(\w+)\s*=\s*([-\d.eE+]+)', re.MULTILINE)
-_META_STR_RE = re.compile(r'^\s*(\w+)\s*=\s*"([^"]*)"', re.MULTILINE)
-_PRIM_RE = re.compile(r'def\s+(Xform|Camera)\s+"([^"]+)"\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}', re.DOTALL)
-_TS_BLOCK_RE = re.compile(
-    r'(?:double3|float3|quatf|quatd)\s+xformOp:(translate|orient|scale)\.timeSamples\s*=\s*\{([^}]*)\}',
-    re.DOTALL,
-)
-_TS_LINE_RE = re.compile(r'([-\d.eE+]+)\s*:\s*\(([^)]+)\)')
-_CONST_OP_RE = re.compile(
-    r'(?:double3|float3|quatf|quatd)\s+xformOp:(translate|orient|scale)\s*=\s*\(([^)]+)\)'
-)
-_SCALAR_ATTR_RE = re.compile(r'float\s+(focalLength|horizontalAperture|verticalAperture)\s*=\s*([-\d.eE+]+)')
+# ---------------------------------------------------------------------- USD importer
+# Row-vector rotation from a Z-up world to the spec's Y-up world: (x, y, z) -> (x, z, -y)
+_Z_UP_TO_Y_UP = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 
 
-_PRIM_HDR_RE = re.compile(r'def\s+(Xform|Camera)\s+"([^"]+)"\s*\{')
+def _split_linear(A, hint):
+    """3x3 column-vector matrix -> (rotation, scale (3,)), or None if it is sheared.
+
+    A mirrored matrix gets a negative X scale. Axes scaled to zero have no direction of their own and take it from
+    `hint`, the rotation of the previous sample."""
+    s = np.linalg.norm(A, axis=0)
+    known = [i for i in range(3) if s[i] > 1e-9]
+    if np.linalg.det(A) < 0:
+        s[0] = -s[0]
+    R = np.zeros((3, 3))
+    for i in known:
+        R[:, i] = A[:, i] / s[i]
+    G = R[:, known].T @ R[:, known]
+    if np.abs(G - np.eye(len(known))).max(initial=0.0) > 1e-5:
+        return None
+    if len(known) < 3:
+        done = list(known)
+        for i in range(3):
+            if i in known:
+                continue
+            for c in [hint[:, i]] + list(np.eye(3)):
+                c = c - R[:, done] @ (R[:, done].T @ c)
+                if np.linalg.norm(c) > 1e-3:
+                    break
+            R[:, i] = c / np.linalg.norm(c)
+            done.append(i)
+        if np.linalg.det(R) < 0:
+            R[:, done[-1]] *= -1
+    return R, s
 
 
-def _iter_usd_prims(text):
-    """Yield (usd_type, prim_name, body_text) for every top-level Xform/Camera prim."""
-    pos = 0
-    while True:
-        m = _PRIM_HDR_RE.search(text, pos)
-        if not m:
-            break
-        start = m.end()
-        depth = 1
-        i = start
-        while i < len(text) and depth > 0:
-            if text[i] == '{':
-                depth += 1
-            elif text[i] == '}':
-                depth -= 1
-            i += 1
-        yield m.group(1), m.group(2), text[start:i - 1]
-        pos = i
+def _usd_times(times, stage):
+    """Time codes to sample: every authored one, plus the whole frames in any longer gap (USD interpolates Euler
+    angles and matrices there, which no quaternion curve between two far-apart samples would reproduce)."""
+    step = stage.time_codes_per_second / stage.fps
+    out = list(times)
+    for a, b in zip(times, times[1:]):
+        if b - a > step * (1 + 1e-6):
+            k0, k1 = (a - stage.start) / step, (b - stage.start) / step
+            out += [stage.start + k * step for k in range(math.floor(k0 + 1e-6) + 1, math.ceil(k1 - 1e-6))]
+    return sorted(out)
 
 
-def from_usda(path_or_text):
-    """Import a USD ASCII (.usda) stage (as produced by MotionK or standard tools) into spec v1."""
-    if os.path.isfile(str(path_or_text)):
-        path = os.path.abspath(str(path_or_text))
-        text = Path(path).read_text(encoding='utf-8')
-        src_uri = os.path.basename(path)
-    else:
-        text = str(path_or_text)
-        src_uri = ''
+def _usd_entities(stage):
+    """Choose what counts as a thing that moves. Returns [(prim that carries the pose, prim, kind)].
 
-    # Header metadata inside the first (...) block
-    meta_block = ''
-    m_hdr = re.search(r'#usda\s+[\d.]+\s*\((.*?)\)', text, re.DOTALL)
-    if m_hdr:
-        meta_block = m_hdr.group(1)
-
-    meta_num = {k: float(v) for k, v in _META_NUM_RE.findall(meta_block)}
-    meta_str = {k: v for k, v in _META_STR_RE.findall(meta_block)}
-
-    fps = meta_num.get('timeCodesPerSecond', meta_num.get('framesPerSecond', 24.0))
-    f_start = meta_num.get('startTimeCode', 0.0)
-    f_end = meta_num.get('endTimeCode', f_start)
-    up_axis = meta_str.get('upAxis', 'Y')
-    mpu = meta_num.get('metersPerUnit', 1.0)
-
-    doc = new_doc(
-        generator='USD',
-        rate=fps,
-        source={'kind': 'file', 'uri': src_uri} if src_uri else {'kind': 'file'},
-    )
-    doc['clock']['frame_offset'] = float(f_start)
-    doc['clock']['duration'] = max(0.0, float(f_end - f_start) / max(fps, 1e-6))
-    doc['spaces'] = {'world': {'kind': 'world3d', 'up_axis': up_axis, 'meters_per_unit': float(mpu)}}
-    prov = {'origin': 'declared', 'method': 'imported from USD ASCII'}
-
-    max_t = doc['clock']['duration']
-
-    for usd_type, prim_name, body in _iter_usd_prims(text):
-        if usd_type == 'Camera':
-            attrs = {k: float(v) for k, v in _SCALAR_ATTR_RE.findall(body)}
-            focal = attrs.get('focalLength', 50.0)
-            hap = attrs.get('horizontalAperture', 36.0)
-            vap = attrs.get('verticalAperture', 20.25)
-            w_px = 1920
-            h_px = int(round(w_px * (vap / max(hap, 1e-6))))
-            fx = focal * w_px / max(hap, 1e-6)
-            fy = focal * h_px / max(vap, 1e-6)
-            doc['entities'][prim_name] = {
-                'kind': 'camera', 'space': 'world', 'name': prim_name,
-                'lens': {
-                    'projection': 'perspective', 'image_px': [w_px, h_px],
-                    'fx': fx, 'fy': fy, 'cx': w_px * 0.5 - 0.5, 'cy': h_px * 0.5 - 0.5,
-                },
-            }
+    Programs wrap one object in several prims (Blender: Xform "cam" > Camera "cam"; Xform "part" > Mesh "Cube").
+    A camera, light or mesh without a transform of its own is folded into the Xform that moves it."""
+    from .usd_stage import GEOMETRY, LIGHTS, XFORMABLE
+    kids = {}
+    for p in stage.prims:
+        kids.setdefault(p.parent, []).append(p)
+    fold = {}                                                    # Xform -> the prim it carries
+    for p in stage.prims:
+        up = p.parent
+        if p.has_ops or up is None or up.type != 'Xform' or not up.has_ops:
+            continue
+        if p.type in GEOMETRY:
+            fold.setdefault(up, p)
+        elif p.type == 'Camera' or p.type in LIGHTS:
+            if sum(k.type in XFORMABLE for k in kids[up]) == 1:
+                fold[up] = p
+    chosen, holds_entity = [], set()
+    for p in reversed(stage.prims):                              # children before parents
+        if p.type == 'Camera' or p.type in LIGHTS or p.type in GEOMETRY:
+            if p.parent in fold and not p.has_ops and (p.type in GEOMETRY or fold[p.parent] is p):
+                continue
+            what, kind = p, 'camera' if p.type == 'Camera' else 'light' if p.type in LIGHTS else 'object3d'
+        elif p.type in ('Xform', 'SkelRoot'):
+            what = fold.get(p, p)
+            if what.type == 'Camera' or what.type in LIGHTS:
+                kind = 'camera' if what.type == 'Camera' else 'light'
+            elif p in fold or p not in holds_entity:
+                kind = 'object3d'
+            elif p.has_ops:
+                kind = 'group'
+            else:                                                # a plain folder, such as Blender's "root"
+                what = None
         else:
-            doc['entities'][prim_name] = {'kind': 'object3d', 'space': 'world', 'name': prim_name}
+            what = None
+        if what is not None:
+            chosen.append((p, what, kind))
+        if (what is not None or p in holds_entity) and p.parent is not None:
+            holds_entity.add(p.parent)
+    return chosen[::-1]
 
-        seen_ops = set()
-        for op, block in _TS_BLOCK_RE.findall(body):
-            seen_ops.add(op)
-            ts, vs = [], []
-            for tc_s, tuple_s in _TS_LINE_RE.findall(block):
-                vals = [float(x.strip()) for x in tuple_s.split(',')]
-                ts.append((float(tc_s) - f_start) / max(fps, 1e-6))
-                if op == 'orient':
-                    # USD quatf is (w, x, y, z) -> MotionK quat is [x, y, z, w]
-                    w, x, y, z = vals
-                    q = np.array([x, y, z, w], dtype=np.float64)
-                    n = float(np.linalg.norm(q))
-                    vals = (q / n).tolist() if n > 1e-12 else [0.0, 0.0, 0.0, 1.0]
-                vs.append(vals)
-            if not ts:
-                continue
-            max_t = max(max_t, max(ts))
-            prop, typ, unit = {
-                'translate': ('translation', 'vec3', 'm'),
-                'orient': ('rotation', 'quat', '1'),
-                'scale': ('scale', 'vec3', '1'),
-            }[op]
-            doc['channels'].append({
-                'id': f'{prim_name}.{prop}',
-                'target': prim_name,
-                'property': prop,
-                'type': typ,
-                'unit': unit,
-                'samples': {'t': np.array(ts, dtype=np.float64), 'v': np.array(vs, dtype=np.float64).reshape(-1)},
-                'provenance': dict(prov),
-            })
 
-        for op, tuple_s in _CONST_OP_RE.findall(body):
-            if op in seen_ops:
-                continue
-            vals = [float(x.strip()) for x in tuple_s.split(',')]
-            if op == 'orient':
-                w, x, y, z = vals
-                q = np.array([x, y, z, w], dtype=np.float64)
-                n = float(np.linalg.norm(q))
-                vals = (q / n).tolist() if n > 1e-12 else [0.0, 0.0, 0.0, 1.0]
-            prop, typ, unit = {
-                'translate': ('translation', 'vec3', 'm'),
-                'orient': ('rotation', 'quat', '1'),
-                'scale': ('scale', 'vec3', '1'),
-            }[op]
-            doc['channels'].append({
-                'id': f'{prim_name}.{prop}',
-                'target': prim_name,
-                'property': prop,
-                'type': typ,
-                'unit': unit,
-                'samples': {'t': np.array([0.0]), 'v': np.array(vals, dtype=np.float64)},
-                'provenance': dict(prov),
-            })
+def _usd_lens(cam, stage):
+    """Camera attributes -> (lens dict, focal length samples or None). USD states focal length and apertures in
+    tenths of a scene unit, so millimetres = value * metersPerUnit * 100."""
+    def value(name, default, tc):
+        return float(np.ravel(cam.attrs[name][1](tc))[0]) if name in cam.attrs else default
+
+    mm = stage.meters_per_unit * 100.0
+    times = sorted(set(t for a in ('focalLength', 'horizontalAperture') if a in cam.attrs for t in cam.attrs[a][0]))
+    t0 = times[0] if times else stage.start
+    focal, hap, vap = value('focalLength', 50.0, t0), value('horizontalAperture', 20.955, t0), value('verticalAperture', 15.2908, t0)
+    if min(focal, hap, vap) <= 0:
+        raise ValueError(f'{cam.path}: focal length and apertures must be positive')
+    w_px = 1920                                                  # USD cameras carry no resolution
+    h_px = int(round(w_px * vap / hap))
+    lens = {
+        'projection': 'orthographic' if 'projection' in cam.attrs and str(cam.attrs['projection'][1](t0)) == 'orthographic'
+        else 'perspective',
+        'image_px': [w_px, h_px], 'fx': focal * w_px / hap, 'fy': focal * h_px / vap,
+        'cx': w_px * (0.5 - value('horizontalApertureOffset', 0.0, t0) / hap) - 0.5,
+        'cy': h_px * (0.5 + value('verticalApertureOffset', 0.0, t0) / vap) - 0.5,
+        'focal_length_mm': focal * mm, 'sensor_mm': [hap * mm, vap * mm],
+    }
+    if 'clippingRange' in cam.attrs:
+        near, far = (float(x) * stage.meters_per_unit for x in cam.attrs['clippingRange'][1](t0))
+        lens.update(near=near, far=far)
+    zoom = None
+    if len(times) > 1:
+        tcs = _usd_times(times, stage)
+        # a changing aperture zooms too: express it as focal length on the first frame's sensor
+        v = np.array([value('focalLength', 50.0, t) * hap / value('horizontalAperture', 20.955, t) * mm for t in tcs])
+        if np.ptp(v) > 1e-6 * v[0]:
+            zoom = tcs, v
+    return lens, zoom
+
+
+def from_usda(path_or_text, backend=None):
+    """Import a USD stage into spec v1: a file path (`.usda`, and with usd-core also `.usdc` / `.usdz`) or USD text.
+
+    Every moving prim becomes one entity whose channels hold its world pose, with all parent transforms applied, in
+    the spec's space: metres, Y up. All lengths are converted, so points read from the file's own meshes need the
+    same factor (`ref.meters_per_unit`); a mesh keeps its own axes. `backend` is 'pxr', 'text' or None (pxr if
+    installed). Raises `UsdReadError` rather than guess when the file holds something that cannot be read."""
+    from .rigid import quat_from_matrix, continuous
+    from .usd_stage import open_stage
+    stage = open_stage(path_or_text, backend)
+    is_file = os.path.isfile(str(path_or_text)[:4096]) if '\n' not in str(path_or_text) else False
+    tcps, mpu = stage.time_codes_per_second, stage.meters_per_unit
+    if stage.up_axis not in ('Y', 'Z'):
+        raise ValueError(f'upAxis {stage.up_axis!r} is not Y or Z')
+    turn = _Z_UP_TO_Y_UP if stage.up_axis == 'Z' else np.eye(3)
+
+    doc = new_doc(generator='USD', rate=stage.fps,
+                  source={'kind': 'file', 'uri': os.path.basename(str(path_or_text))} if is_file else {'kind': 'file'})
+    doc['clock']['frame_offset'] = stage.start * stage.fps / tcps
+    doc['spaces'] = {'world': {'kind': 'world3d', 'up_axis': 'Y', 'meters_per_unit': 1.0}}
+    prov = {'origin': 'declared', 'method': f'imported from USD ({stage.backend} reader)'}
+    max_t = max(0.0, (stage.end - stage.start) / tcps)
+
+    def add(name, prop, typ, unit, t, v):
+        doc['channels'].append({'id': f'{name}.{prop}', 'target': name, 'property': prop, 'type': typ, 'unit': unit,
+                                'samples': {'t': t.copy(), 'v': np.asarray(v, np.float64).reshape(-1)},
+                                'provenance': dict(prov)})
+
+    for prim, what, kind in _usd_entities(stage):
+        name, k = prim.name, 1
+        while name in doc['entities']:
+            name, k = f'{prim.name}_{k}', k + 1
+        ent = {'kind': kind, 'space': 'world', 'name': name, 'ref': {'usd': what.path, 'meters_per_unit': mpu}}
+        doc['entities'][name] = ent
+        if kind == 'camera':
+            ent['lens'], zoom = _usd_lens(what, stage)
+            if zoom:
+                t = (np.array(zoom[0]) - stage.start) / tcps
+                add(name, 'focal_length', 'scalar', 'mm', t, zoom[1])
+                max_t = max(max_t, float(t[-1]))
+        chain = list(prim.chain())
+        if not any(p.has_ops for p in chain):
+            continue
+        times = prim.world_times()
+        if len(times) > 1:
+            times = _usd_times(times, stage)
+            t = (np.array(times) - stage.start) / tcps
+            max_t = max(max_t, float(t[-1]))
+        else:
+            times, t = times or [stage.start], np.array([0.0])
+        # rows -> turn the world upright, then column-vector linear part
+        worlds = [prim.world(tc) for tc in times]
+        pos = np.array([M[3, :3] * mpu @ turn for M in worlds])
+        lin = [(M[:3, :3] @ turn).T for M in worlds]
+        if not (np.isfinite(pos).all() and np.isfinite(lin).all()):
+            raise ValueError(f'{prim.path}: transform is not finite')
+        rots, scales, hint = [], [], np.eye(3)
+        for A in lin:
+            parts = _split_linear(A, hint)
+            if parts is None:
+                break
+            hint = parts[0]
+            rots.append(quat_from_matrix(parts[0]))
+            scales.append(parts[1])
+        if len(rots) < len(lin):
+            warnings.warn(f'{prim.path} is sheared, so it has no exact translation/rotation/scale; stored as a matrix channel')
+            M = np.tile(np.eye(4), (len(lin), 1, 1))
+            M[:, :3, :3], M[:, :3, 3] = lin, pos
+            add(name, 'matrix', 'mat4', '1', t, M)
+            continue
+        add(name, 'translation', 'vec3', 'm', t, pos)
+        add(name, 'rotation', 'quat', '1', t, continuous(rots))
+        if kind != 'camera' or np.abs(np.array(scales) - 1).max() > 1e-5:
+            add(name, 'scale', 'vec3', '1', t, scales)
 
     doc['clock']['duration'] = max_t
     return doc

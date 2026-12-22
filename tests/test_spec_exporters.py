@@ -110,7 +110,7 @@ def test_usd_export_structure_and_values(tmp_path):
     assert 'quatf xformOp:orient.timeSamples' in txt
     assert 'float3 xformOp:scale.timeSamples' in txt
     assert 'focalLength =' in txt
-    assert 'horizontalAperture = 36' in txt
+    assert 'horizontalAperture = 0.36' in txt                    # 36 mm in tenths of a metre
 
     # Also smoke-test committed 3D example
     ex = spec.load(os.path.join(SPEC_ASSETS, 'object_and_camera_3d.motionk.json'))

@@ -12,8 +12,10 @@ import sys
 from . import load, save, validate, check_fit
 
 
-def _infer_format(dst):
+def _infer_format(dst, reading=False):
     ext = os.path.splitext(dst)[1].lower()
+    if reading and ext in ('.usdc', '.usdz'):
+        return 'usd'
     return {
         '.gltf': 'gltf',
         '.usda': 'usd',
@@ -35,7 +37,7 @@ def main(argv=None):
     e = sub.add_parser('export', help='export a MotionK spec document to glTF, USD, Lottie, GSAP, or CSS')
     e.add_argument('src'); e.add_argument('dst')
     e.add_argument('--format', choices=['gltf', 'usd', 'lottie', 'gsap', 'css'], default=None)
-    im = sub.add_parser('import', help='import glTF, USD (.usda), or Lottie JSON into a MotionK spec document')
+    im = sub.add_parser('import', help='import glTF, USD (.usda; .usdc and .usdz with usd-core), or Lottie JSON into a MotionK spec document')
     im.add_argument('src'); im.add_argument('dst')
     im.add_argument('--format', choices=['gltf', 'usd', 'lottie'], default=None)
     vf = sub.add_parser('verify', help='universal check loop: compare source vs export/spec/bundle per element per frame')
@@ -78,7 +80,7 @@ def main(argv=None):
                 )
         return 1 if report['status'] == 'fail' else 0
     if a.cmd == 'import':
-        fmt = a.format or _infer_format(a.src)
+        fmt = a.format or _infer_format(a.src, reading=True)
         if fmt not in ('gltf', 'usd', 'lottie'):
             ap.error(f'Could not infer import format from {a.src!r}; pass --format gltf|usd|lottie')
         from .importers import from_gltf, from_usda, from_lottie
