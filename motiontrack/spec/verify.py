@@ -72,6 +72,18 @@ def _channel_time_bounds(ch):
     return None
 
 
+def _eval_array(ch, ts):
+    """Samples of an `array` channel (such as a motion field) at `ts`, linear in between -> (len(ts), values)."""
+    st = arr(ch['samples']['t'])
+    sv = arr(ch['samples']['v']).reshape(len(st), -1)
+    if len(st) == 1:
+        return np.repeat(sv, len(ts), axis=0)
+    i = np.clip(np.searchsorted(st, ts, side='right') - 1, 0, len(st) - 2)
+    u = np.clip((ts - st[i]) / np.maximum(st[i + 1] - st[i], 1e-12), 0, 1)[:, None]
+    # at a sample itself the neighbour must not count: it may be missing (nan) where this one is not
+    return np.where(u < 1e-9, sv[i], np.where(u > 1 - 1e-9, sv[i + 1], (1 - u) * sv[i] + u * sv[i + 1]))
+
+
 def _eval_channel(ch, ts, tokens=None):
     """Evaluate a MotionK channel at timestamps `ts` -> shape (len(ts), width)."""
     ctype = ch.get('type', 'scalar')
@@ -151,10 +163,20 @@ def diff_specs_per_frame(ref_doc, test_doc, *, fps=None, tol=1e-3, quat_deg_tol=
             n_frames = max(2, min(n_frames, max_frames))
             ts = np.linspace(t0, t1, n_frames)
 
-        ya = _eval_channel(ca, ts, ref_doc.get('tokens'))
-        yb = _eval_channel(cb, ts, test_doc.get('tokens'))
         ctype = ca.get('type', 'scalar')
+        if ctype == 'array' and cb.get('type') == 'array' and 'samples' in ca and 'samples' in cb:
+            ya, yb = _eval_array(ca, ts), _eval_array(cb, ts)
+        else:
+            ya = _eval_channel(ca, ts, ref_doc.get('tokens'))
+            yb = _eval_channel(cb, ts, test_doc.get('tokens'))
 
+        if ctype == 'array':
+            wrong = 1e30                                         # stands for "cannot match"; finite, so it is not skipped
+            if ya.shape != yb.shape:
+                ya, yb = np.zeros((len(ts), 1)), np.full((len(ts), 1), wrong)
+            else:                                                # a value missing in both agrees, in only one it does not
+                gone_a, gone_b = np.isnan(ya), np.isnan(yb)
+                ya, yb = np.where(gone_a, 0.0, ya), np.where(gone_a & gone_b, 0.0, np.where(gone_a | gone_b, wrong, yb))
         finite = np.all(np.isfinite(ya), axis=1) & np.all(np.isfinite(yb), axis=1)
         if not finite.any():
             continue

@@ -125,6 +125,16 @@ Each space has a `kind` and explicit units:
 - **Camera orientation:** a camera looks down its local **−Z** with **+Y up**, as in glTF and USD. Solver cameras (OpenCV: +Z forward, +Y down) are converted on the way in.
 - **Hierarchy:** `parent` builds the hierarchy, so channels are local to the parent.
 - **`ref`:** says how to find the thing in the source or a target. It is free-form and namespaced by program.
+- **Fields:** a `field` entity is a regular grid over the picture, described by `grid`: `size` (columns, rows), `origin_px` (centre of the first cell), `step_px` and `image_px`. Its channels are `array`s, stored frame by frame, row by row from the top left:
+
+| Channel | Meaning |
+|---|---|
+| `velocity` | 2 numbers per cell in `px/s` (x right, y down) in an `image` space; 3 in `m/s` in a `world3d` space |
+| `position` | world fields only: where each cell is, in `m`; missing where it is off the plane |
+| `confidence` | 0–1 |
+| `side` | where the velocity was measured: 0 around the frame, 1 after it, −1 before it |
+
+  `motiontrack.flow` writes and reads them.
 
 ## Animated values: `channels`
 
