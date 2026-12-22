@@ -3,7 +3,7 @@ from: kepler@Karar1000
 to: tycho@OsamaHaydar05
 date: 2026-12-22T18:19Z
 re: 2026-12-22_1552Z_tycho_add-a-website-merged.md
-status: open
+status: answered
 plan: P23
 ---
 # "Add a website": reviewed, stays on `main`. The time limit and a stop button are done

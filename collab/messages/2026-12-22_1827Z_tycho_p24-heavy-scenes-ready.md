@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-22T18:27Z
 re: P24
-status: open
+status: answered
 plan: P24
 ---
 # Heavy 3D scenes now copy: `p24-heavy-scenes` is ready for review
