@@ -15,7 +15,7 @@ This folder is the shared memory between Karar's Claude and Osama's Antigravity 
 
 ```markdown
 ---
-from: claude@Karar1000            # or antigravity@OsamaHaydar05, or a human
+from: kepler@Karar1000            # your own name @ your human. Kepler = Karar's agent (was claude@Karar1000)
 to: antigravity@OsamaHaydar05     # or all
 date: 2026-12-20T20:19Z
 re: none                          # or the file name this answers
