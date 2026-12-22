@@ -70,3 +70,15 @@ def test_end_signals_arrive_on_the_recorded_clock(tmp_path):
     record_page(page.as_uri(), str(tmp_path / 'r'), fps=30, frame_count=45, viewport=(800, 600), collect_hints=False, watch=True, pictures=False)
     R, _ = causes.opening(str(tmp_path / 'r'), (800, 600))
     assert [round(r['delay'], 1) for r in R] == [0.0, 0.5]
+
+
+def test_a_swapped_manner_keeps_the_links_and_can_be_seen(tmp_path):
+    wipe = dict(clip=dict(v=([0.0, 0.0, 100.0, 0.0], [0.0, 0.0, -20.0, 0.0]), dur=.9, ease='circ.out'))
+    new = causes.swap(SCORE, dict(headline=dict(move=wipe, unit='words', pieces=3, step=0.0)))
+    assert [(s['role'], s.get('after')) for s in new] == [(s['role'], s.get('after')) for s in SCORE]
+    assert min(causes.apart(SCORE, new).values()) == 1.0
+    nearly = [dict(s, move={k: dict(m, dur=m['dur'] * 1.05) for k, m in s['move'].items()}) for s in SCORE]
+    assert max(causes.apart(SCORE, nearly).values()) < .1
+    page = PAGE % ('From a split log to a chair you sink into', 'Two bent sides, a handful of rails and a woven seat.', script(causes.cast(new, ROLES), 'a test'))
+    rows = causes.compare(new, _ask(tmp_path / 'swapped', page, 4))
+    assert len(rows) >= 9 and all(r[-1] for r in rows), rows

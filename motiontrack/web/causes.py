@@ -206,7 +206,7 @@ def role(r):
         return 'headline'
     if r['nav'] and r['n'] > 1 and r['whole']:
         return 'navigation'
-    if r['n'] == 1 and r['fixed'] and r['h'] < 80 and 'y' in r['move']:
+    if r['n'] == 1 and r['fixed'] and r['h'] < 80 and {'y', 'clip'} & set(r['move']):
         return 'logo'
     if r['media'] and r['w'] > .5 * r['screen'][0]:
         return 'picture'
@@ -263,6 +263,67 @@ def feel(S):
     return dict(seconds=m['dur'], ease=m['ease'])
 
 
+def manner(R):
+    """How a site moves its things, by role: the path, the pieces (words or lines), the rhythm and the speed. Not when."""
+    out = {}
+    for r in sorted(R, key=lambda r: r['delay']):
+        k = role(r)
+        if k is None and not r['whole'] and r['w'] > .4 * r['screen'][0] or k is None and 'clip' in r['move'] and r['w'] > .5 * r['screen'][0]:
+            k = 'picture'
+        slow = lambda v: max(m['dur'] for m in v['move'].values())
+        if k in ('headline', 'intro text', 'navigation', 'picture') and (k not in out or k == 'picture' and slow(r) > slow(out[k])):      # a picture often sits in two moving boxes: the slow one is seen
+            row = dict(move=r['move'], unit='words' if r['n'] > 1 and len(r['text'].split()) <= 1.3 * r['n'] else 'lines', pieces=r['n'])
+            if r['n'] > 1:
+                row.update({'total': r['stagger']['total']} if 'total' in (r['stagger'] or {}) else {'step': round(max(0.0, r['each']), 3)})
+            out[k] = row
+    return out
+
+
+def swap(S, M):
+    """The order and the links of the score S, moved in the manner M of another site. What M does not have borrows from its
+    headline; the curtain keeps its own way. A picture that only M moves comes in with the first text."""
+    out, base = [], M.get('headline') or M.get('intro text')
+    for s in S:
+        m = M.get(s['role']) or (base if s['role'] in ('headline', 'intro text', 'navigation', 'logo') else None)
+        if s['role'] == 'navigation' and m is base and m and not {'opacity', 'clip'} & set(m['move']):
+            m = None                                                   # nothing would hide the links before their turn
+        t = {k: v for k, v in s.items() if m is None or k not in ('step', 'total', 'move')}
+        if m:
+            t.update({k: m[k] for k in ('move', 'unit', 'step', 'total') if k in m})
+            if s['role'] == 'logo':
+                t = {k: v for k, v in t.items() if k not in ('unit', 'step', 'total')}
+        if t.get('mark') == 'next':                                    # the pause between two parts is order, not manner
+            was = next(q for q in S if q['role'] == s['after'])
+            t.update(mark='last begins', wait=round(was.get('step') or was.get('total', 0) / max(1, was['pieces'] - 1), 3))
+        out.append(t)
+    text = next((s['role'] for s in S if s['role'] in ('intro text', 'headline')), None)
+    if 'picture' in M and text and all(s['role'] != 'picture' for s in S):
+        out.append(dict(role='picture', part=None, pieces=1, sure='measured', after=text, mark='begins', move=M['picture']['move']))
+    return out
+
+
+def apart(S, T):
+    """How differently two scores move the same parts, 0..1: the furthest a piece is from where the other would have it,
+    as a share of its whole way. Under a tenth nobody sees which is which."""
+    t, out = np.linspace(0, 3, 181), {}
+    def way(m, p):
+        q = m[p]
+        a, b = (np.ravel(np.asarray(v, float)) for v in (q['own'] if q.get('own') is not None and p in 'xy' else q['v']))
+        return a[None] + (b - a)[None] * np.asarray(curve(q['ease'])(np.clip(t / q['dur'], 0, 1)))[:, None]
+    for s in S:
+        o = next((q for q in T if q['role'] == s['role']), None)
+        if o is None:
+            continue
+        a, b = s['move'], o['move']
+        d = 1.0 if set(a) != set(b) or s.get('unit', 'lines') != o.get('unit', 'lines') else 0.0
+        for p in set(a) & set(b) if not d else ():
+            x, y = way(a, p), way(b, p)
+            if x.shape == y.shape:
+                d = max(d, float((np.abs(x - y).max(0) / np.maximum(np.abs(x[0] - x[-1]), 1e-6))[np.abs(x[0] - x[-1]) > 1e-6].max(initial=0)))
+        out[s['role']] = round(min(d, 1.0), 2)
+    return out
+
+
 def cast(S, P, other=None):
     """A score on a page with the roles P -> rows for the player. `other`: another site's feel. Durations change in proportion
     and everything that waits moves along; the order, the rhythm (step, pauses) and the paths stay."""
@@ -286,9 +347,11 @@ def cast(S, P, other=None):
         if s['role'] in ('curtain', 'bar', 'bar leaves'):
             row['make'] = s['role']
         elif s['role'] in ('headline', 'intro text'):
-            row['split'] = 'lines'
+            row['split'] = s.get('unit', 'lines')
         elif s['role'] == 'navigation':
             row['together'] = True
+        elif s['role'] == 'logo' and not {'opacity', 'clip'} & set(s['move']):
+            row['split'] = 'lines'                                     # behind a mask, or it would stand there before its turn
         rows.append({k: v for k, v in row.items() if v is not None})
     return rows
 
@@ -337,8 +400,14 @@ def compare(S, answers, other=None, dt=1 / 30):
         m, n = (max(q['move'].values(), key=lambda q: q['dur']) for q in (s, r))
         swap = other and s['role'] != 'bar'
         want, e = m['dur'] * (new['seconds'] / home['seconds'] if swap else 1), new['ease'] if swap else m['ease']
+        if not swap:
+            of = lambda q, unit: np.ravel(np.asarray(q['px'] if unit == 'px' else q['own'] if q.get('own') is not None else q.get('v', 0), float))[:4]
+            a, b = ({k: of(v, s['move'].get(k, v).get('unit')) for k, v in q['move'].items()} for q in (s, r))
+            out.append((s['role'], 'path', sorted(a), sorted(b), set(a) == set(b) and all(k in ('shape', 'clip') or a[k].shape == b[k].shape and np.abs(a[k] - b[k]).max() < .06 * max(1, np.abs(a[k]).max()) for k in a)))
         out.append((s['role'], 'seconds', round(want, 2), round(n['dur'], 2), abs(want - n['dur']) < .06 * want + .02))
-        out.append((s['role'], 'curve', e, n['ease'], float(np.abs(np.asarray(curve(e)(p)) - np.asarray(curve(n['ease'])(p))).max()) < .05))
+        slack = .5 * dt / n['dur']                                     # a start between two frames is not known better
+        off = min(float(np.abs(np.asarray(curve(e)(np.clip(p + d, 0, 1))) - np.asarray(curve(n['ease'])(p))).max()) for d in np.linspace(-slack, slack, 9))
+        out.append((s['role'], 'curve', e, n['ease'], off < .05))
     return out
 
 
