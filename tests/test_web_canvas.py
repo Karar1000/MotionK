@@ -4,6 +4,7 @@ import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import numpy as np
 import pytest
 
 from motiontrack.studio import site
@@ -70,3 +71,55 @@ def test_frames_with_the_same_commands_become_one_list():
     g = glmotion.fit_canvas(c, 13, 100.0)
     assert len(g['segs']) == 2 and g['drawn'] == [0, 0] + [1] * 11      # two frames before the canvas existed
     assert g['segs'][-1]['ops'][1][3][2]['k'][-2:] == [5, 6] and len(g['ch']) == 1
+
+
+def test_every_point_has_its_own_path(tmp_path):
+    from motiontrack.web import dots
+    # a sphere of points that turns and grows, drawn straight from the front: x, y and z are known at any time
+    ball = PAGE.replace('attribute vec2 a;attribute float b;', 'attribute vec3 a;').replace('varying float v;void main(){float s=sin(uTurn),c=cos(uTurn);v=b;', 'varying vec3 vColour;varying float vAlpha;void main(){float s=sin(uTurn),c=cos(uTurn);vec3 p = a;p.xz=mat2(c,-s,s,c)*p.xz;p*=uGrow[1].x;vColour=vec3(1.,.5,0.);vAlpha=1.;')
+    ball = ball.replace('gl_Position=vec4(mat2(c,s,-s,c)*a*uGrow[1].x+vec2(0.,b*.2),0.,1.)', 'gl_Position = vec4(p.xy*vec2(.6,.8),0.,1.)')
+    ball = ball.replace('varying float v;uniform vec4 uTint;', 'varying float vAlpha;uniform vec4 uTint;').replace('(.5+v*.5)', 'vAlpha')
+    ball = ball.replace("[['a',2,0],['b',1,8]]", "[['a',3,0]]").replace('pts[3*i+2]=i%2', 'pts[3*i+2]=i/50')
+    for page, space in ((PAGE, 'screen'), (ball, 'own')):
+        d = tmp_path / space
+        d.mkdir()
+        _record(d, page, 1.4)
+        D = dots.read(str(d / 'out' / 'page.html'))
+        l = next(l for l in D['layers'] if l['canvas'] == min(x['canvas'] for x in D['layers']) and l['drawn'] == 40)
+        assert l['space'] == space and not D['problems'] and l['P'].shape[1:] == (40, 3)
+        i = np.arange(40)
+        a = np.stack([np.cos(i * .7) * (.2 + i * .015), np.sin(i * .7) * (.2 + i * .015), i / 50 if space == 'own' else i % 2], 1)
+        for k, f in enumerate(l['frames']):
+            t = f / 30
+            grow = .3 + .7 * (1 - (1 - np.clip((t - .2) / .8, 0, 1)) ** 3)
+            c, s = np.cos(1.5 * t), np.sin(1.5 * t)
+            if space == 'own':
+                want = np.stack([c * a[:, 0] + s * a[:, 2], a[:, 1], -s * a[:, 0] + c * a[:, 2]], 1) * grow
+                got = l['P'][k]
+            else:
+                x, y = (c * a[:, 0] - s * a[:, 1]) * grow, (s * a[:, 0] + c * a[:, 1]) * grow + a[:, 2] * .2
+                want, got = np.stack([(x + 1) * 200, (1 - y) * 150], 1), l['screen'][k]
+            assert np.abs(got - want).max() < (2e-3 if space == 'own' else .2), (space, f)
+    assert abs(l['width'][0][0] - 9 / 120) < 1e-3 and np.allclose(l['colour'][0][0], [1, .5, 0])
+    for ext in ('usda', 'npz') + (('usdc',) if dots.can_usdc() else ()):
+        dots.write(D, str(tmp_path / f'dots.{ext}'))
+    if dots.can_usdc():
+        from pxr import Usd, UsdGeom
+        for ext in ('usda', 'usdc'):
+            st = Usd.Stage.Open(str(tmp_path / f'dots.{ext}'))
+            n = D['layers'].index(l) + 1
+            g = UsdGeom.Points.Get(st, f'/dots/layer_{n}')
+            assert np.abs(np.array(g.GetPointsAttr().Get(20)) - l['P'][list(l['frames']).index(20)]).max() < 1e-5
+            assert len(g.GetIdsAttr().Get()) == 40 and st.GetTimeCodesPerSecond() == 30
+
+
+def test_a_position_that_does_not_match_the_picture_is_not_called_3d():
+    from motiontrack.web import dots
+    r = np.random.default_rng(0)
+    X = r.uniform(-1, 1, (5, 50, 3))
+    clip = np.concatenate([X[..., :2] * .5, np.zeros((5, 50, 1)), np.ones((5, 50, 1))], -1)
+    assert abs(dots._own_space(clip, X, (400, 400)) - .01) < 1e-9
+    turned = X.copy()
+    turned[3:, :, 0] = X[3:, :, 2]                                 # the object turned after this position was taken
+    assert dots._own_space(clip, turned, (400, 400)) is None
+    assert dots._own_space(clip, X * [1, 1, 0], (400, 400)) is None

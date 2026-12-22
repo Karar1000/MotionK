@@ -79,6 +79,7 @@
     const k = Math.min(M.scroll.length - 1, Math.max(0, t / M.dt)), i = Math.floor(k), j = Math.min(M.scroll.length - 1, i + 1), f = k - i;
     scrollTo(0, M.scroll[i] + (M.scroll[j] - M.scroll[i]) * f);
   }
+  if (stages.length) window.__motionkInfo = { frames: M.gl.canvases[0].drawn.length, dt: M.dt };
   window.__motionkSeek = seek; seek(0);
   if (!window.__motionk && !M.hold) { let t0; const go = t => { t0 ??= t; seek(Math.min(t - t0, M.dt * (M.scroll.length - 1))); if (t - t0 < M.dt * M.scroll.length) requestAnimationFrame(go); }; requestAnimationFrame(go); }
 })(/*MOTION*/);

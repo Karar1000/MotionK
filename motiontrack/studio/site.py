@@ -184,7 +184,7 @@ def picture(s, frame, take, width=1500):
     return np.hstack([cv2.resize(x, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) for x in (a, b, d)])
 
 
-def export(s, take, path):
+def export(s, take, path, dots=False):
     """index.html: the page without its scripts, playing our motion. motion.json: the motion as data."""
     os.makedirs(path, exist_ok=True)
     src = os.path.join(s.dir, take['folder'])
@@ -193,4 +193,9 @@ def export(s, take, path):
     keep = {k: take[k] for k in ('url', 'fps', 'off_median', 'off_worst', 'scroll', 'groups', 'names', 'moves')}
     with open(os.path.join(path, 'motion.json'), 'w', encoding='utf-8') as g:
         json.dump(keep, g, ensure_ascii=False, indent=1)
-    return path
+    if not dots:
+        return []
+    from ..web import dots as cloud
+    D = cloud.read(os.path.join(path, 'index.html'))
+    cloud.write(D, os.path.join(path, 'dots.usdc' if cloud.can_usdc() else 'dots.usda'))
+    return cloud.summary(D)
