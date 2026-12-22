@@ -206,7 +206,7 @@ def find(A, B):
                 out.append(dict(mv, j=k, b=Va[k], y=(A.y[a], A.y[k])))
                 break
             if q is not None and bend < .03 and b - a >= 3:
-                f = _ease(A.t[a:b + 1] * 1000, q, .012)
+                f = _ease(A.t[a:b + 1] * 1000, q, .012, b < A.F - 1)
                 if f:
                     mv.update(start=f[0] / 1000, dur=(f[1] - f[0]) / 1000, curve=f[2], b=Va[a] + (Va[b] - Va[a]) * f[3])
             out.append(mv)

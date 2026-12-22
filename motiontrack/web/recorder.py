@@ -281,7 +281,7 @@ async def _record_page_async(
     dt_ms = 1000.0 / float(fps)
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True, args=_CHROMIUM_ARGS)
+        browser = await p.chromium.launch(headless=True, args=_CHROMIUM_ARGS + ([f'--force-device-scale-factor={dpr:g}'] if dpr != 1 else []))
         ctx_kwargs = {
             'viewport': {'width': css_w, 'height': css_h},
             'device_scale_factor': dpr,

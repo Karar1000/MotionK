@@ -97,12 +97,13 @@ EASES.update({k: (lambda p, e=e: bezier(e, p)) for k, e in CSS.items()})
 _seen = {}
 
 
-def _ease(t, q, tol):
+def _ease(t, q, tol, done=False):
     """(start, end, curve, reach) of one eased move whose progress q was sampled at times t, or None. The move may
     start and end between two frames, or still be running when it was cut off (reach > 1: it was heading further).
+    done: it is known to have come to rest, so it reached its end (at a constant speed the samples cannot tell).
     tol: the progress error that still keeps every number within tolerance. Known curves are tried before free ones."""
     dt, T = t[1] - t[0], t[-1] - t[0]
-    key = (len(t), tuple(np.round(q, 3)))
+    key = (len(t), done, tuple(np.round(q, 3)))
     if _seen.get(key) and _seen[key][0] <= tol:
         _, a, b, e, reach = _seen[key]
         return t[0] + a, t[0] + b, e, reach
@@ -110,7 +111,7 @@ def _ease(t, q, tol):
 
     def run(f, a, b):
         v = f(np.clip((x - a) / max(b - a, dt / 2), 0, 1))
-        return v / v[-1] if abs(v[-1]) > .5 else v
+        return v / v[-1] if abs(v[-1]) > .5 and not done else v
     lo, hi, got = [-dt, T - 2 * dt], [2 * dt, max(1.6 * T, T + 4 * dt)], []
     rough = sorted(EASES, key=lambda k: min(np.abs(run(EASES[k], 0, m * T) - q).max() for m in (1, 1.25)))[:5]
     for k in rough:
@@ -135,7 +136,7 @@ def _ease(t, q, tol):
     err, a, b, e = best
     f = EASES[e] if isinstance(e, str) else (lambda p: bezier(e, p))
     end = float(f(np.array([min(1.0, (T - a) / (b - a))]))[0])
-    reach = 1 / end if abs(end) > .5 else 1.0
+    reach = 1 / end if abs(end) > .5 and not done else 1.0
     _seen[key] = (err, a, b, e, reach)
     return t[0] + a, t[0] + b, e, reach
 
@@ -193,7 +194,7 @@ def _fit_channel(p, series, dt, fine=None):
             q = ((V[k:j + 1] - a) @ (d / tol ** 2)) / float((d / tol) @ (d / tol))
             off = (np.abs(a + q[:, None] * d - V[k:j + 1]) / tol).max()
             if off <= 1:
-                move = _ease(t[k:j + 1], q, 1.0 / float((np.abs(d) / tol).max()))
+                move = _ease(t[k:j + 1], q, 1.0 / float((np.abs(d) / tol).max()), j < F - 1)
         if move:
             s.append([round(move[0], 2), round(move[1], 2), a.tolist(), (a + d * move[3]).round(9 if fine else 5).tolist(), move[2]])
             kinds.append('eased')

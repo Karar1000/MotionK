@@ -125,7 +125,7 @@ def find_hover(bundle_a, bundle_b):
                     q, bend = progress(Va, a, b)
                     m = dict(target=va, when=when, id=id, kin=_kin(A.names, id, va['mk']), p=p, form=form, a=Va[a], b=Va[b], delay=late, dur=(b - a) * A.dt, bend=bend, cut=b >= va[until] - 1)
                     if q is not None and bend < .03 and b - a >= 3:
-                        f = _ease(A.t[a:b + 1] * 1000, q, .012)
+                        f = _ease(A.t[a:b + 1] * 1000, q, .012, not m['cut'])
                         if f:
                             m.update(delay=f[0] / 1000 - va[when] * A.dt, dur=(f[1] - f[0]) / 1000, curve=f[2], b=Va[a] + (Va[b] - Va[a]) * f[3])
                     out.append(m)
@@ -134,7 +134,8 @@ def find_hover(bundle_a, bundle_b):
 
 LOOK = r"""ids => { const out = {}; for (const id of ids) { const e = document.querySelector(`[data-mk="${id}"]`); if (!e) continue; const s = getComputedStyle(e), b = getComputedStyle(e, '::before'), a = getComputedStyle(e, '::after');
   out[id] = { w: e.offsetWidth || parseFloat(s.width) || 0, h: parseFloat(s.height) || e.offsetHeight || 0, words: (e.innerText || '').trim() ? (e.innerText || '').trim().split(/\s+/).length : 0, media: e.matches('img,video,picture,canvas'), svg: !!e.closest('svg'),
-    clip: /hidden|clip/.test(getComputedStyle(e.parentElement || e).overflow), radius: s.borderTopLeftRadius, blend: s.mixBlendMode, before: parseFloat(b.width) || 0, blendBefore: b.mixBlendMode, copy: a.content.replace(/"/g, '') === (e.innerText || '').trim() || /attr/.test(a.content) }; } return out; }"""
+    clip: /hidden|clip/.test(getComputedStyle(e.parentElement || e).overflow), radius: s.borderTopLeftRadius, blend: s.mixBlendMode, before: parseFloat(b.width) || 0, blendBefore: b.mixBlendMode, copy: a.content.replace(/"/g, '') === (e.innerText || '').trim() || /attr/.test(a.content),
+    twin: s.position === 'absolute' && !!e.textContent.trim() && !!e.parentElement && [...e.parentElement.childNodes].filter(n => n !== e).map(n => n.textContent).join('').trim() === e.textContent.trim() }; } return out; }"""
 
 
 def _shape(m):
@@ -174,6 +175,11 @@ def hover_rules(bundle_a, bundle_b, size=(1440, 900)):
                 got = 'picture', dict(scale=[round(sx0, 3), round(sx1, 3)])
             elif m['kin'] == 'self' and max(abs(sx1 - sx0), abs(sy1 - sy0)) > .004:
                 got = 'self', dict(scale=[round(sx1, 3), round(sy1, 3)] if m['when'] == 'enter' else [round(sx0, 3), round(sy0, 3)])
+            elif f['twin'] and abs(sy1 - sy0) > .004:                  # a real element as the second copy, not a ::after
+                got = 'copy', dict(scale=round(min(sy0, sy1), 2))
+        elif real == 'scale' and '|' not in m['p'] and m['kin'] == 'self':
+            v = np.ravel(m['b'] if m['when'] == 'enter' else m['a'])
+            got = 'self', dict(scale=[round(float(v[0]), 3), round(float(v[min(1, len(v) - 1)]), 3)])
         elif real == 'transform' and f['copy']:
             (_, _, _, s0), (_, _, _, s1) = _shape(m)
             got = 'copy', dict(scale=round(min(s0, s1), 2))
@@ -201,14 +207,14 @@ def _cursor(A, M, F, time):
     for id, ms in by.items():
         if len({(m['target']['mk'], m['when']) for m in ms}) < 3:
             continue
-        curves = []
-        for m in ms:
-            a = int(round(m['target'][m['when']]))
-            V = A.ch[id, 'transform'][1][a:a + int(round(m['dur'] / A.dt)) + 2, 12:14]
-            q, bend = progress(V, 0, len(V) - 1)
-            f = q is not None and bend < .06 and len(q) > 4 and _ease(np.arange(len(q)) * A.dt * 1000, q, .02)
-            if f:
-                curves.append((round((f[1] - f[0]) / 1000, 2), f[2]))
+        curves, until = [], dict(enter='lean', lean='leave', leave='end')
+        for m in ms:                                                   # where it is, without how it turns or stretches on the way
+            V, z = A.ch[id, 'transform'][1][:, 12:14], min(m['target'][until[m['when']]], A.F - 1)
+            for i, j in _moves(A, V, m['target'][m['when']], z)[:1]:
+                q, bend = progress(V, i, j)
+                f = q is not None and bend < .06 and j - i > 3 and _ease(A.t[i:j + 1] * 1000, q, .02, j < z)
+                if f:
+                    curves.append((round((f[1] - f[0]) / 1000, 2), f[2]))
         if not curves:
             continue
         d, c = sorted(curves, key=lambda q: q[0])[len(curves) // 2]
@@ -218,6 +224,10 @@ def _cursor(A, M, F, time):
         if g:
             (_, _, s0, _), (_, _, s1, _) = _shape(g)
             r['size'], r['over'] = [round(s * f['before'], 1) for s in (s0, s1)], time(g)
+        else:                                                          # or an element of its own inside the one that travels
+            g = next((m for m in M if m['when'] == 'enter' and m['p'] == 'transform' and A.names[m['id']][3] == id and F.get(m['id'])), None)
+            if g and abs(_shape(g)[1][2] - _shape(g)[0][2]) > .01:
+                r['size'], r['over'] = [round(q[2] * F[g['id']]['w'], 1) for q in _shape(g)], time(g)
         blend = [f.get('blend'), f.get('blendBefore')]
         r['invert'] = any(q in ('difference', 'exclusion') for q in blend)
         return r

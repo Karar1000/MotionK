@@ -122,3 +122,14 @@ def test_no_score_when_almost_nothing_was_compared():
     assert v['off_percent'] is None and v['worst_percent'] is None and 'no score' in v['check'][0]
     v = site.verdict(dict(take, checked=80.0, off_median=.4))
     assert v['off_percent'] == .4 and not any('no score' in c for c in v['check'])
+
+
+def test_a_move_at_constant_speed_stops_where_it_stops():
+    """300 to 700 ms at 30 fps starts and ends exactly on a frame: the samples alone also fit a longer, cut off move."""
+    t = np.arange(60) * 1000 / 30
+    for start, ms in ((300, 400), (310, 400), (100, 200)):
+        v = np.clip((t - start) / ms, 0, 1) * 100
+        s = replica.fit_channel('--x', [f'{x:.4f}' for x in v], 1000 / 30)['s']
+        assert len(s) == 1 and abs(s[0][0] - start) < 2 and abs(s[0][1] - start - ms) < 2 and s[0][3] == [100.0], s
+    s = replica.fit_channel('--x', [f'{x:.4f}' for x in t[:12] / 10], 1000 / 30)['s']       # still running when the recording ends
+    assert len(s) == 1 and s[0][3][0] >= t[11] / 10 - 1e-3
