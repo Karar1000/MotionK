@@ -64,10 +64,10 @@
     return t => {
       const k = Math.min(F - 1, Math.max(0, Math.floor(t / M.dt + 1e-6)));
       if (now < 0) start();
-      if (k < now) { const s = seg(k); if (s && s === seg(now) && k > s.at) now = k - 2; else start(); }
+      if (k < now) { const s = seg(k); if (!g.keeps && s && s === seg(now) && k > s.at) now = k - 2; else start(); }
       if (!gl) return;
       let last = k; while (last && !g.drawn[last]) last--;
-      if (k === now && k && g.drawn[k]) run(k, t, true);
+      if (k === now && k && g.drawn[k] && !g.keeps) run(k, t, true);
       while (now < k) { now++; run(now, now < k ? now * M.dt : t, now === last || g.attrs.preserveDrawingBuffer); }
     };
   };

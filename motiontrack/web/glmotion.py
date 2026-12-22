@@ -44,6 +44,12 @@ def _draws(frames):
     return out
 
 
+def _keeps(c, frames):
+    """Whether a frame may build on what an earlier one left behind (trails, fluids): then no frame may be given twice."""
+    return bool((c['attrs'] or {}).get('preserveDrawingBuffer')) or any(
+        name == 'beginTransformFeedback' or name == 'bindFramebuffer' and a[1] is not None for ops in frames[1:] for name, _, _, a in ops)
+
+
 def _moving(op):
     """(numbers that may follow a curve, their place among the arguments) of a command, or None."""
     name, _, _, a = op
@@ -110,7 +116,7 @@ def fit_canvas(c, total, dt):
         segs.append(dict(at=a + 1, n=n, ops=ops))
     points = max([op[3][2] for f in frames for op in f if op[0] == 'drawArrays' and op[3][0] == 0] or [0])
     return dict(id=c['id'], kind=c['kind'], attrs=c['attrs'], size=c['size'], setup=frames[0], segs=segs, ch=ch,
-                drawn=[int(v) for v in _draws(frames)], points=points)
+                drawn=[int(v) for v in _draws(frames)], points=points, keeps=_keeps(c, frames))
 
 
 def fit(bundle, total, dt):

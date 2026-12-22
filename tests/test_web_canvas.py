@@ -123,3 +123,33 @@ def test_a_position_that_does_not_match_the_picture_is_not_called_3d():
     turned[3:, :, 0] = X[3:, :, 2]                                 # the object turned after this position was taken
     assert dots._own_space(clip, turned, (400, 400)) is None
     assert dots._own_space(clip, X * [1, 1, 0], (400, 400)) is None
+
+TRAIL = '''<!doctype html><body style="margin:0;background:#000"><canvas id=c width=400 height=100 style="display:block"></canvas><script>
+const gl=c.getContext('webgl'),sh=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);return x},
+prog=f=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,'attribute vec2 p;varying vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0,1);}'));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'precision highp float;varying vec2 u;uniform sampler2D t;uniform float k;'+f));gl.linkProgram(p);return p},
+step=prog('void main(){vec4 a=texture2D(t,u-vec2(4./400.,0.));gl_FragColor=u.x<4./400.?vec4(1.,k,0.,1.):a;}'),show=prog('void main(){gl_FragColor=texture2D(t,u);}');
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const tex=[0,1].map(()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,400,100,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);
+const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);return[t,f]});
+let n=0;const pass=(p,from,to,k)=>{gl.useProgram(p);gl.bindFramebuffer(gl.FRAMEBUFFER,to);gl.bindTexture(gl.TEXTURE_2D,from);gl.uniform1f(p.k??=gl.getUniformLocation(p,'k'),k);const a=gl.getAttribLocation(p,'p');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,3)};
+(function run(){const a=tex[n%2],z=tex[(n+1)%2];pass(step,tex[0][0],tex[1][1],n/60);pass(step,tex[1][0],tex[0][1],n/60);pass(show,tex[0][0],null,0);n++;requestAnimationFrame(run)})()</script></body>'''
+
+
+def test_an_effect_that_builds_on_its_last_picture_keeps_its_speed(tmp_path):
+    """The page's bar grows 8 px per frame from its own last picture (as fluids and trails do). A screen faster than the
+    recording asks for every frame twice, and a person jumps back: neither may move the bar on."""
+    _record(tmp_path, TRAIL, 1.5)
+    from playwright.sync_api import sync_playwright
+    read = """ts => { for (const t of ts) __motionkSeek(t); const o = document.createElement('canvas'); o.width = 400; o.height = 100; const x = o.getContext('2d');
+        x.drawImage(document.querySelector('canvas'), 0, 0); return x.getImageData(0, 50, 400, 1).data.filter((v, i) => i % 4 === 0 && v > 128).length; }"""
+    f, got = 1000 / 30, {}
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        for name, ts in dict(early=[20 * f], once=[k * f for k in range(1, 31)], twice=[k * f / 2 for k in range(2, 61)], back=[40 * f, 30 * f]).items():
+            page = b.new_page()
+            page.add_init_script('window.__motionk = 1')
+            page.goto((tmp_path / 'out' / 'page.html').as_uri())
+            got[name] = page.evaluate(read, ts)
+        b.close()
+    assert got['once'] - got['early'] == 80 and got['twice'] == got['back'] == got['once'], got
