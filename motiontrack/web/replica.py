@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 
+from . import glmotion
 from .recorder import record_page, replay_bundle
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -155,12 +156,12 @@ def _lines(t, V, tol):
     return sorted(keep)
 
 
-def fit_channel(p, series, dt):
+def fit_channel(p, series, dt, fine=None):
     whole, p = p, p.split('|')[-1]                                  # '::before|transform' is fitted like 'transform'
-    return dict(_fit_channel(p, series, dt), p=whole)
+    return dict(_fit_channel(p, series, dt, fine), p=whole)
 
 
-def _fit_channel(p, series, dt):
+def _fit_channel(p, series, dt, fine=None):
     """series: one value per frame (strings). Returns the channel the player reads: f = the value's text with its
     numbers taken out, s = moves [start, end, from, to, curve], plus how well it fits."""
     if p in STEP or len({_numbers(v)[0] for v in map(lambda v: _norm(p, v), series)}) > 1:
@@ -174,7 +175,7 @@ def _fit_channel(p, series, dt):
     else:
         split = [_numbers(_norm(p, v)) for v in series]
     form, V, t = split[0][0], np.array([s[1] for s in split]), np.arange(len(series)) * dt
-    tol = _tol(p, form) if p[:2] != '--' else np.maximum(np.ptp(V, axis=0) * 1e-3, 1e-6)      # a variable can mean anything
+    tol = _tol(p, form) if p[:2] != '--' else np.maximum(np.ptp(V, axis=0) * (fine or 1e-3), 1e-6 if fine is None else 1e-9)      # a variable can mean anything
     if len(tol) != V.shape[1]:
         tol = np.full(V.shape[1], 0.15)
     still = (np.abs(np.diff(V, axis=0)) <= tol * 0.02).all(1)          # still[k]: nothing changed from k to k + 1
@@ -194,7 +195,7 @@ def _fit_channel(p, series, dt):
             if off <= 1:
                 move = _ease(t[k:j + 1], q, 1.0 / float((np.abs(d) / tol).max()))
         if move:
-            s.append([round(move[0], 2), round(move[1], 2), a.tolist(), (a + d * move[3]).round(5).tolist(), move[2]])
+            s.append([round(move[0], 2), round(move[1], 2), a.tolist(), (a + d * move[3]).round(9 if fine else 5).tolist(), move[2]])
             kinds.append('eased')
         else:
             cut = _lines(t[k:j + 1], V[k:j + 1], tol)
@@ -223,8 +224,14 @@ def fit(bundle):
                 k += 1
             vals.append(pts[k][1])
         ch.append(dict(id=id, **fit_channel(p, vals, dt)))
+    gl, W['uncopied'] = glmotion.fit(bundle, F, dt)
+    for id, _ in W['uncopied']:                                     # not copied, so not to be judged either
+        for fr in W['frames']:
+            if str(id) in fr['box']:
+                x, y, w, h = fr['box'][str(id)]
+                fr['live'].append([round(x), round(y), round(x + w), round(y + h)])
     return dict(dt=dt, scroll=[fr['scroll'][1] for fr in W['frames']], ch=ch, pins=[],
-                show={}), W
+                show={}, **(dict(gl=gl) if gl else {})), W
 
 
 def _page(still, M):
@@ -246,6 +253,24 @@ def compare(ref, test, live, step=1):
         out, cover = zip(*pool.map(one, range(0, len(live), step)))
     out, cover = list(out), list(cover)
     return out, cover
+
+
+def compare_canvas(ref, test, W, id):
+    """One canvas on its own, so that it cannot hide in the score of a big quiet page: per frame, how many of the
+    pixels it lit (it or ours) differ visibly. None where it is out of sight."""
+    def one(i):
+        box = W['frames'][i]['box'].get(str(id))
+        if not box:
+            return None
+        x, y, w, h = (int(round(v)) for v in box)
+        a, b = (cv2.imread(os.path.join(d, 'frames', f'{i:06d}.png'))[max(0, y):max(0, y + h), max(0, x):max(0, x + w)] for d in (ref, test))
+        if not a.size:
+            return None
+        ground = np.median(a.reshape(-1, 3)[::7], axis=0)
+        lit = (np.abs(a - ground).max(2) > 24) | (np.abs(b - ground).max(2) > 24)
+        return round(100.0 * float((cv2.absdiff(a, b).max(2) > 24).sum()) / max(1, int(lit.sum())), 3)
+    with ThreadPoolExecutor(6) as pool:
+        return list(pool.map(one, range(len(W['frames']))))
 
 
 def misplaced(W, O, px=1.5):
@@ -297,7 +322,12 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
     say('Comparing it with the original', 0.92)
     off, cover = compare(ref, test, [f['live'] for f in W['frames']])
     astray = misplaced(W, json.loads(Path(test, 'watch.json').read_text(encoding='utf-8')))
-    r = dict(url=url, frames=len(off), fps=fps, off=[round(v, 3) for v in off], off_median=round(float(np.median(off)), 2),
+    canvas = []
+    for c in M.get('gl', {}).get('canvases', []):
+        v = compare_canvas(ref, test, W, c['id'])
+        s = [x for x in v if x is not None]
+        canvas.append(dict(id=c['id'], points=c['points'], off=v, off_median=round(float(np.median(s)), 2) if s else None, off_worst=max(s) if s else None))
+    r = dict(url=url, canvas=canvas, uncopied=W['uncopied'], frames=len(off), fps=fps, off=[round(v, 3) for v in off], off_median=round(float(np.median(off)), 2),
              off_worst=round(max(off), 2), worst_frame=int(np.argmax(off)), checked=round(float(np.mean(cover)), 1),
              channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray)
     Path(out, 'result.json').write_text(json.dumps(r), encoding='utf-8')

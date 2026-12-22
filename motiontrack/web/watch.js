@@ -30,6 +30,7 @@
 
   function read() {
     frame++;
+    const gl = window.__motionkGL; if (gl) gl.frame();
     // whatever the browser itself is animating (CSS transitions and animations, Web Animations) is watched too
     for (const a of document.getAnimations()) {
       const e = a.effect, el = e && e.target;
@@ -60,6 +61,7 @@
     for (let id = 0; id < els.length; id++) if (!seen.has(id) && !spot[id].gone) { spot[id].gone = true; ch.push([id, '#here', '0', '1']); }
     const live = [];
     for (const el of document.querySelectorAll('video,canvas,iframe')) {
+      if (gl && el.tagName === 'CANVAS' && gl.has(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width > 1 && r.height > 1 && r.bottom > 0 && r.top < innerHeight) live.push([r.left, r.top, r.right, r.bottom].map(Math.round));
     }
@@ -104,7 +106,7 @@
       if (el.tagName === 'IMG') { if (el.currentSrc) c.setAttribute('src', el.currentSrc); ['srcset', 'sizes', 'loading'].forEach(a => c.removeAttribute(a)); }
       if (el.tagName === 'STYLE' && el.sheet) { try { c.textContent = [...el.sheet.cssRules].map(r => r.cssText).join('\n'); } catch (_) {} }
       if (el.tagName === 'VIDEO') { c.removeAttribute('autoplay'); c.setAttribute('preload', 'auto'); }
-      if (el.tagName === 'CANVAS') try { const i = document.createElement('img'); for (const a of c.attributes) i.setAttribute(a.name, a.value); i.src = el.toDataURL(); c.replaceWith(i); } catch (_) {}
+      if (el.tagName === 'CANVAS' && !(window.__motionkGL && window.__motionkGL.has(el))) try { const i = document.createElement('img'); for (const a of c.attributes) i.setAttribute(a.name, a.value); i.src = el.toDataURL(); c.replaceWith(i); } catch (_) {}
     });
     copy.querySelectorAll('script,noscript,base,iframe,link[as=script],link[rel=modulepreload],meta[http-equiv]').forEach(e => e.remove());
     copy.querySelectorAll('source').forEach(e => { if (e.parentElement && e.parentElement.tagName === 'PICTURE') e.remove(); });
@@ -115,7 +117,7 @@
     const st = document.createElement('style');
     st.textContent = extra + '\n*,*::before,*::after{animation:none!important;transition:none!important}html{scroll-behavior:auto!important}';
     head.appendChild(st);
-    return { html: copy.outerHTML, last, mk: els.map(e => e.dataset && e.dataset.mk !== undefined ? +e.dataset.mk : null), names: names(), size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+    return { html: copy.outerHTML, gl: window.__motionkGL ? window.__motionkGL.all(ids) : null, last, mk: els.map(e => e.dataset && e.dataset.mk !== undefined ? +e.dataset.mk : null), names: names(), size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
   }
   window.__motionkWatch = { read, still };
 })();

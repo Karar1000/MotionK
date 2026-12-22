@@ -27,6 +27,9 @@ def _parts(n):
 
 def change(p, form, a, b):
     """'y 20 → 0 px' for a move from a to b, or '' when nothing visible changes."""
+    if p.startswith('gl|'):                              # a value of a canvas's own drawing program
+        d = [(x, y) for x, y in zip(a, b) if abs(x - y) > 1e-3]
+        return f"{p[5:]} {', '.join(f'{_num(x)} → {_num(y)}' for x, y in d[:4])}" if d else ''
     p = p.split('|')[-1]
     if p == 'transform' and len(a) in (6, 16):
         A, B = _parts(a), _parts(b)
@@ -46,7 +49,7 @@ def moves(M):
     """Every single move: a stretch of one property on one element. ease is None where the motion could only be
     copied point by point."""
     out = []
-    for c in M['ch']:
+    for c in M['ch'] + [c for g in M.get('gl', {}).get('canvases', []) for c in g['ch']]:
         if c['kind'] == 'steps' or c['p'] in HIDE or c['p'][0] == '#':
             continue
         run = []
@@ -114,6 +117,8 @@ def make_take(folder, r, size, asked):
                 off_median=r['off_median'], off_worst=r['off_worst'], worst_frame=r['worst_frame'], checked=r['checked'],
                 scroll=M['scroll'], asked_scroll=asked, travelled=round(travelled(M)), moves=mv, groups=groups(mv, M['names'], M['dt']),
                 names={i: name(M['names'], i) for i in ids}, boxes=boxes, clean=sum(m['ease'] is not None for m in mv),
+                canvas=[dict(id=c['id'], points=c['points'], off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
+                uncopied=[why for _, why in r.get('uncopied', [])],
                 astray=[dict(name=name(M['names'], i), px=px, frame=f) for i, px, f in r['astray'][:6]])
 
 
@@ -129,7 +134,7 @@ def _shrink(folder):
         list(pool.map(one, jobs))
     for which in ('original', 'ours'):
         shutil.rmtree(os.path.join(folder, which, 'frames'))
-        for f in ('capture.har', 'watch.json'):
+        for f in ('capture.har', 'watch.json', 'gl.json'):
             if os.path.isfile(os.path.join(folder, which, f)):
                 os.remove(os.path.join(folder, which, f))
     shutil.rmtree(os.path.join(folder, 'probe'), ignore_errors=True)
@@ -145,6 +150,8 @@ def verdict(take):
         look.append('the page hardly scrolled, so its intro was probably still running: raise start')
     if take['checked'] < 95:
         look.append(f"{100 - take['checked']:.0f}% of the picture is video or canvas and was not compared")
+    look += [f"a canvas is up to {c['off_worst']}% off: look at it" for c in take.get('canvas', []) if (c['off_worst'] or 0) > 5]
+    look += [f'a canvas could not be copied: {why}' for why in take.get('uncopied', [])]
     return dict(take=take.get('take'), kind='web', moving=len(take['names']), groups=len(take['groups']),
                 off_percent=take['off_median'], worst_percent=take['off_worst'], worst_frame=take['worst_frame'],
                 clean=f"{take['clean']}/{len(take['moves'])} moves have a clean curve", check=look or ['nothing stands out'])

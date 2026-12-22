@@ -288,6 +288,8 @@ async def _record_page_async(
 
         cdp = await ctx.new_cdp_session(page)
         if watch:
+            if not ov_spec:                          # our own copy has nothing to write down
+                await ctx.add_init_script(path=os.path.join(HERE, 'glwatch.js'))
             await ctx.add_init_script(path=os.path.join(HERE, 'watch.js'))
 
         if ov_spec and ov_spec['kind'] == 'html':
@@ -411,6 +413,8 @@ async def _record_page_async(
                     pending_inputs = [t for t in pending_inputs if not t.done()]
             if watch:
                 still = await page.evaluate('() => window.__motionkWatch.still()')
+                if still.get('gl') is not None:
+                    Path(os.path.join(out_dir, 'gl.json')).write_text(json.dumps(still.pop('gl'), separators=(',', ':')), encoding='utf-8')
                 Path(os.path.join(out_dir, 'still.html')).write_text('<!doctype html>\n' + still.pop('html'), encoding='utf-8')
                 Path(os.path.join(out_dir, 'watch.json')).write_text(json.dumps(dict(frames=watched, **still), separators=(',', ':')), encoding='utf-8')
         finally:
