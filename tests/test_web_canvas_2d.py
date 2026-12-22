@@ -71,6 +71,13 @@ def test_hidden_canvases_and_pictures_take_part(tmp_path):
     assert r['canvas'][0]['off_worst'] < 1.0, r['canvas'][0]['off']
 
 
+def test_a_hidden_canvas_may_be_an_offscreen_one(tmp_path):
+    off = HELPER.replace("h=document.createElement('canvas')", 'h=new OffscreenCanvas(9,9)')
+    assert off != HELPER
+    r = _record(tmp_path, off, 1.0)
+    assert not r['uncopied'] and r['canvas'][0]['off_worst'] < 1.0, (r['uncopied'], r['canvas'])
+
+
 def test_things_made_for_one_frame_get_the_same_number_in_every_frame():
     f = lambda i, v: [['whole', None, 0, []], ['createLinearGradient', i, 0, [0, 0, v, 0]], ['addColorStop', None, i, [0, '#fff']], ['=fillStyle', None, 0, [{'o': i}]], ['fillRect', None, 0, [0, 0, 9, 9]]]
     c = dict(id=3, kind='2d', attrs={}, size=[9, 9], self=1, rest=['a'] * 12, frames=[f(10 + k, 5 + k) for k in range(12)])
