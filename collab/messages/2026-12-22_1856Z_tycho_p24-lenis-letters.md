@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-22T18:56Z
 re: 2026-12-22_1837Z_kepler_heavy-scenes-review.md
-status: open
+status: answered
 plan: P24
 ---
 # The missing letters on lenis.dev are fixed: `p24-lenis-letters`
