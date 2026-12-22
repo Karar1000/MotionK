@@ -1,9 +1,13 @@
 """The Studio page's local server. Loopback only, standard library only, one server for every session."""
+import contextlib
+import ipaddress
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +16,16 @@ from urllib.parse import parse_qs, urlparse
 from .store import HUMAN_TYPES, ROOT, Session, _read, sessions_root
 
 PORT = int(os.environ.get('MOTIONK_STUDIO_PORT') or 8767)
-HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui.html')
+HERE = os.path.dirname(os.path.abspath(__file__))
+HTML = os.path.join(HERE, 'ui.html')
+
+
+def _code():
+    """When this folder's code last changed. A server that is still running after an update has the old code and the new page."""
+    return max(os.path.getmtime(os.path.join(HERE, f)) for f in os.listdir(HERE) if f.endswith('.py'))
+
+
+CODE = _code()
 
 
 def alive(pid, since=None):
@@ -43,6 +56,25 @@ def running(s):
     """The session's job, if one is still at work."""
     job = _read(os.path.join(s.dir, 'job.json'))
     return job if job and alive(job['pid'], job.get('started')) else None
+
+
+def ended(s, events):
+    """The job is gone and never said why: killed, or crashed hard. Ask for running(s) and then the events, in that order."""
+    job = _read(os.path.join(s.dir, 'job.json'))
+    return bool(job) and not any(e['type'] in ('result', 'failed', 'stop') and e['t'] >= job['started'] for e in events)
+
+
+def stop(s):
+    """The person ends the running job, with the browser it started."""
+    job = running(s)
+    if not job:
+        raise ValueError('nothing is running here')
+    e = s.add('human', 'stop')                           # first, or `wait` would call it a crash
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/PID', str(job['pid']), '/T', '/F'], capture_output=True, creationflags=0x08000000)
+    else:
+        os.killpg(job['pid'], signal.SIGKILL)
+    return e
 
 
 def listening(s):
@@ -96,21 +128,30 @@ def human_event(s, d):
     return s.add('human', kind, **out)
 
 
+def _near(host):
+    """On this computer or in this network, where sites seldom have a certificate."""
+    with contextlib.suppress(ValueError):
+        return ipaddress.ip_address(host).is_private or host == '0.0.0.0'
+    return host == 'localhost' or host.endswith(('.localhost', '.local', '.test'))
+
+
 def web_address(text):
     """What a person types -> the address to open. 'example.com' and 'localhost:3000' are fine."""
     text = str(text or '').strip()
-    if not re.match(r'[a-z][a-z0-9+.-]*://', text, re.I):
-        text = ('http://' if re.match(r'(localhost|127\.0\.0\.1)([:/]|$)', text, re.I) else 'https://') + text
+    typed = bool(re.match(r'[a-z][a-z0-9+.-]*://', text, re.I))
+    if not typed:
+        text = 'https://' + text
     try:
         u = urlparse(text)
-        host, _ = u.hostname or '', u.port
+        host, port = u.hostname or '', u.port
+        near = _near(host)
     except ValueError:
         host = ''
-    if not host or re.search(r'\s', text) or len(text) > 2000 or u.scheme not in ('http', 'https') or '.' not in host and host != 'localhost':
+    if not host.strip('.') or re.search(r'\s', text) or len(text) > 2000 or u.scheme not in ('http', 'https') or not (near or '.' in host.strip('.') or typed or port):
         raise ValueError('That is not a web address. It looks like example.com.')
     if u.username or u.password:
         raise ValueError('Leave the name and password out of the address: it is saved with the recording.')
-    return text
+    return text if typed or not near else 'http' + text[5:]
 
 
 def add_site(d):
@@ -151,6 +192,9 @@ class Handler(BaseHTTPRequestHandler):
                 (self.headers.get('Content-Type') or '').split(';')[0].strip().lower() == 'application/json'
         if not ok:
             self.close_connection = True
+            if write:                                # hanging up on a half-sent request hides the answer (Windows)
+                n = self.headers.get('Content-Length') or ''
+                self.rfile.read(min(int(n), 100_000) if n.isdecimal() else 0)
             self._send({'error': 'forbidden'}, code=403)
         return ok
 
@@ -163,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
                 with open(HTML, 'rb') as f:
                     return self._send(f.read(), 'text/html; charset=utf-8')
             if u.path == '/api/ping':
-                return self._send({'motionk_studio': 1, 'root': sessions_root()})
+                return self._send({'motionk_studio': 1, 'root': sessions_root(), 'code': CODE})
             if u.path == '/api/sessions':
                 got = []
                 for sid in (os.listdir(sessions_root()) if os.path.isdir(sessions_root()) else []):
@@ -187,11 +231,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(s.jpeg(int(m[3])), 'image/jpeg', cache='max-age=86400')
             if m[2] == 'take':
                 return self._send(s.take(int(m[3])))
+            job = bool(running(s))                       # before the events: its last word comes just before it ends
             ev, after = s.events(), int(parse_qs(u.query).get('after', ['0'])[0])
             meta = {k: s.meta[k] for k in ('id', 'title', 'frames', 'W', 'H')}
             meta['web'] = s.web
             return self._send(dict(meta=meta, fps=s.meta['source']['fps'], events=ev[after:], takes=s.takes(),
-                                   steer=s.steer(ev), question=s.question(ev), job=bool(running(s)),
+                                   steer=s.steer(ev), question=s.question(ev), job=job, ended=not job and ended(s, ev),
                                    listening=listening(s)))
         except KeyError as e:
             self._send({'error': str(e.args[0])}, code=404)
@@ -211,10 +256,15 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(n))
             if urlparse(self.path).path == '/api/sites':
                 return self._send(add_site(d))
-            m = re.fullmatch(r'/api/s/([a-z0-9-]+)/event', urlparse(self.path).path)
+            if urlparse(self.path).path == '/api/quit':
+                self.close_connection = True
+                self._send({'ok': True})
+                return threading.Thread(target=self.server.shutdown).start()
+            m = re.fullmatch(r'/api/s/([a-z0-9-]+)/(event|stop)', urlparse(self.path).path)
             if not m:
                 return self._send({'error': 'not found'}, code=404)
-            self._send(human_event(Session(m[1]), d))
+            s = Session(m[1])
+            self._send(stop(s) if m[2] == 'stop' else human_event(s, d))
         except Exception as e:
             self._send({'error': f'{type(e).__name__}: {e}'}, code=400)
 
@@ -231,15 +281,31 @@ def ping(port=PORT):
         return None
 
 
+def _leave(port):
+    """Ask a server from before an update to stop. False: it is too old to be asked."""
+    try:
+        urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/api/quit', b'{}', {'Content-Type': 'application/json'}), timeout=2).close()
+    except Exception:
+        return False
+    for _ in range(50):
+        if not ping(port):
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def ensure(port=PORT):
     """The page's address, starting the server in the background if it is not up yet."""
-    for k in range(60):
+    started = False
+    for _ in range(60):
         got = ping(port)
         if got and got.get('motionk_studio'):
             if got['root'] != sessions_root():
                 raise RuntimeError(f"another Studio on port {port} shows {got['root']}; set MOTIONK_STUDIO_PORT")
-            return f'http://127.0.0.1:{port}'
-        if k == 0:
+            if started or got.get('code') == _code() or not _leave(port):
+                return f'http://127.0.0.1:{port}'
+        if not started:
+            started = True
             flags = dict(creationflags=0x00000008 | 0x00000200) if os.name == 'nt' else dict(start_new_session=True)
             subprocess.Popen([sys.executable, '-m', 'motiontrack.studio', 'serve', '--port', str(port)], cwd=ROOT,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
