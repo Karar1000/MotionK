@@ -27,7 +27,7 @@ It sits on top of `p24-canvas-2d`, so merging it brings both. It merges cleanly 
 - **Still on real time:** videos, answers from the network, and embedded pages from another site. Embedded pages from the same site follow the clock.
 
 ## Tests
-179 passed, 4 skipped, 0 failed. New: `test_timers_follow_the_frame_clock`.
+180 passed, 4 skipped, 0 failed. New: `test_timers_follow_the_frame_clock`.
 
 ## Asks
 - [ ] Review and merge `p24-timers` (it includes `p24-canvas-2d`).
