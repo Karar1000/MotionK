@@ -202,7 +202,7 @@ def look(a, resolve=None):
         jpg = cv2.imencode('.jpg', site.picture(s, a['frame'], take), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
         return dict(frame=a['frame'], shows='original | ours | difference', off_percent=take['off'][a['frame']],
                     moving=[f"{g['n']} x {', '.join(g['names'])}: {g['what']}" for g in take['groups']
-                            if g['at'] <= t <= g['at'] + g['every'] * (g['n'] - 1) + g['ms']][:12],
+                            if g['at'] <= t <= g.get('last', g['at'] + g['every'] * (g['n'] - 1)) + g['ms']][:12],
                     notes=[_slim(e) for e in s.events() if e['type'] == 'note' and e['frame'] == a['frame']],
                     _jpeg=base64.b64encode(jpg).decode())
     marks = [_slim(e) for e in s.events() if e['type'] in ('note', 'check') and e['frame'] == a['frame']]

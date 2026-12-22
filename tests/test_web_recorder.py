@@ -8,6 +8,7 @@ Tests:
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -283,3 +284,39 @@ def test_replay_survives_redirect_loops(tmp_path):
     assert _landed(str(har), a) == w and _landed(str(har), w) == w and _landed(str(har), 'https://other.com/') == 'https://other.com/'
     left = json.loads(Path(_unlooped(str(har), str(tmp_path))).read_text(encoding='utf-8'))['log']['entries']
     assert [(e['request']['url'], e['response']['status']) for e in left] == [(a, 308), (a, 308), (w, 200), (w + 'x.css', 304)]
+
+
+TIMERS = """<!doctype html><html><body style="margin:0;background:#000"><div id=box style="width:100px;height:100px;background:#000"></div><script>
+const log = window.log = [], say = w => log.push([w, performance.now(), Date.now() % 1000]);
+let n = 0; setInterval(() => { const e = document.createElement('div'); e.style.cssText = 'width:100px;height:100px;background:' + (++n % 2 ? '#fff' : '#f00'); box.replaceChildren(e); say('swap'); }, 200);
+setTimeout(() => say('b'), 50); setTimeout(() => { say('a'); Promise.resolve().then(() => say('after a')); }, 50); setTimeout(() => say('first'), 40);
+clearTimeout(setTimeout(() => say('never'), 60)); setTimeout((x, y) => say(x + y), 70, 'argu', 'ments'); setTimeout("say('text')", 80);
+setTimeout(() => say('at once'), 0);
+let k = 0; const chain = () => { if (++k < 9) setTimeout(chain, 30); else say('chain'); }; setTimeout(chain, 30);
+let z = 0; (function spin() { z++; setTimeout(spin, 0); })();
+let c = 0; const i = setInterval(() => { if (++c === 3) { clearInterval(i); say('stopped'); } }, 100);
+(function draw() { document.body.dataset.log = JSON.stringify([log, z]); requestAnimationFrame(draw); })();
+</script></body></html>"""
+
+
+def test_timers_follow_the_frame_clock(tmp_path):
+    """A picture takes longer to make than it lasts, so timers in real time go off at the wrong frame, and not the same one twice."""
+    html = tmp_path / 'timers.html'
+    html.write_text(TIMERS, encoding='utf-8')
+    swaps, notes = [], []
+    for run in ('a', 'b'):
+        out = tmp_path / run
+        record_page(html.as_uri(), str(out), fps=30, frame_count=40, viewport=(200, 200), watch=True)
+        rgb = [cv2.imread(str(out / 'frames' / f'{i:06d}.png'))[50, 50].tolist() for i in range(40)]
+        swaps.append([i for i in range(1, 40) if rgb[i] != rgb[i - 1]])
+        W = json.loads((out / 'watch.json').read_text(encoding='utf-8'))
+        seen = [max(map(int, f['box'])) for f in W['frames']]              # the newest element our notes know of
+        notes.append([i for i in range(1, 40) if seen[i] != seen[i - 1]])
+        log, z = json.loads(re.search(r'data-log="([^"]*)"', (out / 'still.html').read_text(encoding='utf-8'))[1].replace('&quot;', '"'))
+        at = {w: (t, d) for w, t, d in reversed(log)}
+        assert [w for w, _, _ in log if w in ('first', 'a', 'after a', 'b', 'arguments', 'text', 'never')] == ['first', 'b', 'a', 'after a', 'arguments', 'text']
+        assert at['at once'][0] == 0 and at['first'] == (40, 40) and at['b'] == (50, 50) and at['text'][0] == 80
+        assert at['chain'][0] == 270 and at['stopped'][0] == 300 and [t for w, t, _ in log if w == 'swap'] == [200, 400, 600, 800, 1000, 1200]
+        assert 200 < z < 2000                                             # a page that keeps calling itself does not hold us up
+    assert swaps[0] == swaps[1] == [6, 12, 18, 24, 30, 36]
+    assert notes[0] == notes[1] == swaps[0]

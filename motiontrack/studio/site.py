@@ -28,6 +28,13 @@ def _parts(n):
 def change(p, form, a, b):
     """'y 20 → 0 px' for a move from a to b, or '' when nothing visible changes."""
     if p.startswith('gl|'):                              # a value of a canvas's own drawing program
+        parts = form.split(', ')
+        if '(' in form or re.search('[a-z%]', form.replace('\0', '', 1)) and len(parts) != len(a):          # a colour, a font
+            fill = lambda v: re.sub('\0', lambda m, it=iter(v): _num(next(it)), form)
+            return f'{p[5:]} {fill(a)} → {fill(b)}' if fill(a) != fill(b) else ''
+        if any(q != '\0' for q in parts):                                                                   # x 10, y 20
+            d = [f"{q[:-1]}{_num(x)} → {_num(y)}" for q, x, y in zip(parts, a, b) if abs(x - y) > 1e-3]
+            return f"{p[5:]}: {', '.join(d)}" if d else ''
         d = [(x, y) for x, y in zip(a, b) if abs(x - y) > 1e-3]
         return f"{p[5:]} {', '.join(f'{_num(x)} → {_num(y)}' for x, y in d[:4])}" if d else ''
     p = p.split('|')[-1]
@@ -63,7 +70,7 @@ def moves(M):
         for m in run:
             what = change(c['p'], c['f'], m.pop('a'), m.pop('b'))
             if what or m['t1'] - m['t0'] > 3 * M['dt']:
-                out.append(dict(m, t0=round(m['t0']), t1=round(m['t1']), what=what or f"{c['p']} there and back"))
+                out.append(dict(m, t0=round(m['t0']), t1=round(m['t1']), what=what or f"{c['p'].split('|--')[-1]} there and back"))
     return sorted(out, key=lambda m: (m['t0'], m['id']))
 
 
@@ -79,10 +86,11 @@ def groups(mv, names, dt):
     got = []
     for m in mv:
         ease = m['ease'] if isinstance(m['ease'], str) else m['ease'] and 'curve'
-        key = (m['p'], ease, re.sub(r'-?\d[\d.e-]*', '', m['what']))
+        inside = m['p'].startswith('gl|')                # many things in one canvas: they share its id
+        key = (re.sub(r' \d+$', '', m['p']) if inside else m['p'], ease, re.sub(r'-?\d[\d.e-]*', '', re.sub(r'^([a-z ]+?) \d+:', r'\1:', m['what']) if inside else m['what']))
         ms = m['t1'] - m['t0']
         g = next((g for g in got if g['key'] == key and abs(g['ms'] - ms) < (1.5 * dt if ease else 6 * dt)
-                  and m['t0'] - g['starts'][-1] < 700 and m['id'] not in g['ids']), None)
+                  and m['t0'] - g['starts'][-1] < 700 and (inside or m['id'] not in g['ids'])), None)
         if g:
             g['ids'].append(m['id'])
             g['starts'].append(m['t0'])
@@ -90,8 +98,10 @@ def groups(mv, names, dt):
             got.append(dict(key=key, ids=[m['id']], starts=[m['t0']], ms=ms, ease=m['ease'], what=m['what']))
     out = []
     for g in got:
-        d = np.diff(g['starts'])
-        out.append(dict(ids=g['ids'], names=[name(names, i) for i in g['ids'][:4]], n=len(g['ids']), at=g['starts'][0], ms=g['ms'],
+        d, ids = np.diff(g['starts']), list(dict.fromkeys(g['ids']))
+        if len(ids) < len(g['ids']):                      # many things in the same canvas
+            g['what'] = f"{len(g['ids'])} alike, the first: {g['what']}"
+        out.append(dict(ids=ids, names=[name(names, i) for i in ids[:4]], n=len(ids), at=g['starts'][0], last=g['starts'][-1], ms=g['ms'],
                         ease=g['ease'], every=int(np.median(d)) if len(d) else 0, what=g['what']))
     return out
 

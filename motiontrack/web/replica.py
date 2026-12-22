@@ -157,12 +157,12 @@ def _lines(t, V, tol):
     return sorted(keep)
 
 
-def fit_channel(p, series, dt, fine=None):
+def fit_channel(p, series, dt, fine=None, quick=False):
     whole, p = p, p.split('|')[-1]                                  # '::before|transform' is fitted like 'transform'
-    return dict(_fit_channel(p, series, dt, fine), p=whole)
+    return dict(_fit_channel(p, series, dt, fine, quick), p=whole)
 
 
-def _fit_channel(p, series, dt, fine=None):
+def _fit_channel(p, series, dt, fine=None, quick=False):
     """series: one value per frame (strings). Returns the channel the player reads: f = the value's text with its
     numbers taken out, s = moves [start, end, from, to, curve], plus how well it fits."""
     if p in STEP or len({_numbers(v)[0] for v in map(lambda v: _norm(p, v), series)}) > 1:
@@ -190,7 +190,7 @@ def _fit_channel(p, series, dt, fine=None):
             j += 1
         a, b = V[k], V[j]
         move, d = None, b - a
-        if (np.abs(d) > tol).any() and j - k >= 3:
+        if (np.abs(d) > tol).any() and j - k >= 3 and not quick:
             q = ((V[k:j + 1] - a) @ (d / tol ** 2)) / float((d / tol) @ (d / tol))
             off = (np.abs(a + q[:, None] * d - V[k:j + 1]) / tol).max()
             if off <= 1:
