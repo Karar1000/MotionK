@@ -91,6 +91,9 @@ def test_take_and_usd_give_back_the_same_picture(tmp_path):
     sol = align_world(solve_camera(tr, shot['W'], shot['H'], distortion=None, log=None), scene_depth=5.0)
     take = json.loads(json.dumps(camera.make_take(sol, tr, list(range(1001, 1001 + F)), 24.0)))
     assert len(take['points']) <= camera.SHOW
+    assert take['follow_pct'] > 85 and not take['doubts']
+    odd = dict(take, follow_pct=64, bend_pct=4.6, lens_mm=123.0)           # a real wrong answer that looked perfect
+    assert len(camera.doubts(odd)) == 2 and camera.verdict(dict(take, doubts=camera.doubts(odd)))['check'][0].startswith('36%')
     i = F // 2
     seen = [p for p in take['points'] if i in p['at']]
     uv = np.array([p['uv'][2 * p['at'].index(i):][:2] for p in seen])

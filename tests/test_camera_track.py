@@ -162,6 +162,53 @@ def test_known_lens_is_held():
     assert c['rot_deg_median'] < 0.03
 
 
+def _room(wall, walkers=0.0, move='dolly_pan', fov=50.0, seed=1, F=48, W=960, H=540):
+    """Tracks of a room with `wall` of its points on the flat wall at the far end and `walkers` of all of them on things
+    that cross the shot; each followed for 8 to 30 frames."""
+    r, lens, path = np.random.default_rng(seed), Lens(focal_of_fov(fov, W), W, H), synth.camera_path(F, 24.0, move, seed=seed)
+    n = 900 if fov > 25 else 9000                                          # a long lens sees few of them
+    m = int(n * wall)
+    side = np.c_[r.choice([-3.0, 3.0], n), r.uniform(0, 3, n), r.uniform(-9, -1, n)]
+    floor = np.c_[r.uniform(-3, 3, n), np.zeros(n), r.uniform(-9, -1, n)]
+    box = np.c_[r.uniform(-1.4, 1.6, n), r.uniform(0, 1, n), r.choice([-3.6, -5.1], n)]
+    rest = np.where(r.random((n, 1)) < 0.35, side, np.where(r.random((n, 1)) < 0.55, floor, box))
+    X = np.vstack([np.c_[r.uniform(-3, 3, m), r.uniform(0, 3, m), np.full(m, -9.0)], rest[:n - m]])
+    w = r.random(n) < walkers
+    X[w] = np.c_[r.uniform(-1.5, 1.5, w.sum()), r.uniform(0, 1.8, w.sum()), r.uniform(-3.6, -2.8, w.sum())]
+    step = np.zeros((n, F, 3))
+    step[w, :, 0] = np.linspace(0, 2.5, F) * r.choice([-1, 1], (w.sum(), 1))
+    c = np.einsum('fij,nfj->nfi', path['R_wc'], X[:, None] + step) + path['t_wc']
+    uv = lens.centre + lens.f * c[..., :2] / np.maximum(c[..., 2:], 0.1) + r.normal(0, 0.15, (n, F, 2))
+    first, k = r.integers(-15, F, (n, 1)), np.arange(F)
+    seen = (c[..., 2] > 0.1) & (uv > 0).all(2) & (uv < [W, H]).all(2) & (k >= first) & (k <= first + r.integers(8, 30, (n, 1)))
+    uv[~seen] = np.nan
+    return dict(tracks=uv[seen.sum(1) > 4], W=W, H=H, K=lens.K, lens=lens, R_wc=path['R_wc'], t_wc=path['t_wc'])
+
+
+@pytest.mark.parametrize('wall, walkers, move, fov', [
+    (0.85, 0, 'dolly_pan', 50),                                            # once called a tripod, the lens 58% off, "measured"
+    pytest.param(0.95, 0, 'dolly_pan', 50, marks=slow),
+    pytest.param(0.6, 0.25, 'dolly_pan', 50, marks=slow),
+    pytest.param(0.7, 0, 'orbit', 50, marks=slow),
+    pytest.param(0.2, 0, 'orbit', 18, marks=slow),                         # a long lens: once a mirror image, 43% off
+    pytest.param(0.2, 0, 'tripod_pan', 18, marks=slow)])                   # once 39% off
+def test_flat_walls_walkers_and_long_lenses(wall, walkers, move, fov):
+    sol, c = _solve(_room(wall, walkers, move, fov))
+    assert sol['mode'] == ('nodal' if move == 'tripod_pan' else 'free')
+    assert c['registered'] == c['frames']
+    assert c['focal_err_pct'] < 1.0 and c['rot_deg_max'] < 0.2 and c['pos_mm_median'] < 4.0
+    assert sol['follow'] > 0.95 - walkers
+
+
+def test_a_far_wall_without_depth_is_no_miss():
+    """Under the right lens a distant wall has no depth to solve. Counted as a miss, that made wrong lenses win."""
+    shot = _room(1.0)
+    X = shot['tracks']
+    cams = range(0, 48, 4)
+    e = sfm._far_errors(X, np.isfinite(X[..., 0]), {c: shot['R_wc'][c] for c in cams}, {c: shot['t_wc'][c] for c in cams}, {}, shot['lens'])
+    assert len(e) > 500 and np.mean(e < 0.6) > 0.99
+
+
 def test_says_so_when_the_shot_cannot_show_the_lens():
     """A tripod that turns 0.05 degrees holds next to no focal information: the solve must not call it
     measured, and a hint from elsewhere must then carry it."""

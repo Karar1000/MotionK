@@ -37,18 +37,35 @@ def make_take(sol, tracks, frames, fps, scale_note=''):
     err = sol['per_frame_px']
     num = lambda a: [None if not np.isfinite(v) else round(float(v), 6) for v in np.ravel(a)]
     C = np.full((F, 3), np.nan) if nodal else -np.einsum('fji,fj->fi', R, t)
-    return dict(kind='camera', frames=frames, fps=fps, W=W, H=H, mode='tripod' if nodal else 'moving',
+    corner = np.zeros((1, 2)) + lens.centre - [W / 2, H / 2]
+    bend = float(np.linalg.norm(lens.distort(corner) - corner) / math.hypot(W / 2, H / 2))
+    take = dict(kind='camera', frames=frames, fps=fps, W=W, H=H, mode='tripod' if nodal else 'moving',
                 f=float(lens.f), cx=float(lens.K[0, 2]), cy=float(lens.K[1, 2]), k1=float(lens.k1), k2=float(lens.k2),
                 R=[num(r) for r in R], t=[num(v) for v in t], C=[num(c) for c in C], px=num(err),
                 lens_mm=mm(sol['focal']), lens_source=sol['focal_source'],
                 lens_sigma_pct=None if sol['focal_sigma_pct'] is None else round(float(sol['focal_sigma_pct']), 2),
                 lens_rivals_mm=[mm(f) for f in sol['focal_rivals']], median_px=round(float(sol['median_px']), 3),
-                solved=int(sol['n_registered']), n_points=int(sol['n_points']), scale=scale_note, points=pts)
+                solved=int(sol['n_registered']), n_points=int(sol['n_points']), scale=scale_note, points=pts,
+                follow_pct=round(100 * sol['follow']), bend_pct=round(100 * bend, 1))
+    take['doubts'] = doubts(take)
+    return take
+
+
+def doubts(take):
+    """Signs that the camera may be wrong however small its error, in words for the person looking at it. The error only
+    speaks for the points that fit: a wrong lens or a move taken for a tripod can fit many of them well."""
+    out = []
+    if take['follow_pct'] < 85:
+        out.append(f"{100 - take['follow_pct']}% of the points do not follow this camera. Fine if people or things move in the shot. "
+                   'If nothing does, the camera is wrong.')
+    if take['bend_pct'] > 1.5 and take['lens_mm'] > 60 and take['lens_source'] != 'given':
+        out.append(f"A {take['lens_mm']:g} mm lens that bends the picture this much is unlikely. Type in the real lens if you know it.")
+    return out
 
 
 def verdict(take):
     """Short plain facts for the agent: what came out, and what is worth asking the person about."""
-    look = []
+    look = list(take['doubts'])
     n, F = take['solved'], len(take['frames'])
     if n < F:
         bad = [f for f, p in zip(take['frames'], take['px']) if p is None]

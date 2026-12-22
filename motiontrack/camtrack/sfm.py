@@ -2,8 +2,8 @@
 
 This is the method match-move tools use, and recent learned systems (MegaSaM, VGGT-based SLAM) still
 finish with a bundle adjustment of this kind:
-  1. Keyframes. Pick two with enough parallax, i.e. a homography explains the pair badly, and start
-     from their essential matrix.
+  1. Keyframes. Pick pairs with enough parallax, i.e. a homography explains the pair badly, and start
+     from every pose such a pair allows (a flat wall or a long lens allows several).
   2. Add the other keyframes one at a time, nearest first. Use PnP + RANSAC on points already in 3D,
      then triangulate the new points they see. Bundle-adjust as you go.
   3. Register every remaining frame against the keyframe scene, triangulate the rest, then
@@ -11,8 +11,8 @@ finish with a bundle adjustment of this kind:
      Drop outlier observations and solve once more.
 An unknown focal length is solved with everything else, from an ordinary starting lens, in every bundle
 adjustment. The result says how tightly the tracks pin it (focal_sigma_pct).
-If no keyframe pair has parallax, the camera only turns (tripod / nodal pan). The solve is then
-rotations + focal, with points at infinity (directions).
+If turning alone explains nearly every track, the camera only turns (tripod / nodal pan). The solve is
+then rotations + focal, with points at infinity (directions).
 
 The lens may bend the picture (camtrack.lens): two radial terms are solved along with the focal length,
 and dropped again if the tracks show no need for them. Leaving a real bend out does not show up as a bad
@@ -25,6 +25,7 @@ import math
 import numpy as np
 import cv2
 from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import least_squares
 from scipy.sparse import csr_matrix
 
 from .lens import Lens
@@ -409,11 +410,14 @@ def _keyframes(vis, n_max=30):
 def _spread(tracks, vis, frames, per_frame, cells=(12, 7)):
     """Indices of a small set of tracks that still ties every frame to the others and covers the picture: per
     frame the longest track of each cell of a grid, then the second longest, ... (the longest ones overall
-    can all sit on one flat strip of the scene, which says nothing about depth or lens)."""
+    can all sit on one flat strip of the scene, which says nothing about depth or lens). Past LONG frames all are
+    alike and chance decides: someone walking along with the camera has the longest tracks of all."""
     length, keep = vis[:, frames].sum(1), np.zeros(len(vis), bool)
+    seen = length
+    length = np.minimum(length, LONG) + np.random.default_rng(0).random(len(length))
     lo, hi = np.nanmin(tracks[:, frames], (0, 1)), np.nanmax(tracks[:, frames], (0, 1))
     for c in frames:
-        ids = np.nonzero(vis[:, c] & (length >= 2))[0]
+        ids = np.nonzero(vis[:, c] & (seen >= 2))[0]
         g = np.minimum((tracks[ids, c] - lo) / np.maximum(hi - lo, 1e-9) * cells, np.array(cells) - 1).astype(int)
         cell = g[:, 0] * cells[1] + g[:, 1]
         order = np.lexsort((-length[ids], cell))
@@ -424,9 +428,10 @@ def _spread(tracks, vis, frames, per_frame, cells=(12, 7)):
     return np.nonzero(keep)[0]
 
 
-def _parallax(tracks, vis, a, b):
-    """Median homography residual (px) of the tracks shared by frames a and b: how badly a pure
-    rotation explains the pair (0 for a tripod camera), and how many tracks they share."""
+def _parallax(tracks, vis, a, b, cap=40.0):
+    """Mean homography residual (px, at most `cap` per track) of the tracks shared by frames a and b:
+    how badly a pure rotation explains the pair (about the noise for a tripod camera), and how many tracks they share.
+    Not the median: with most tracks on one flat wall that is 0 however far the camera moved."""
     m = vis[:, a] & vis[:, b]
     n = int(m.sum())
     if n < 30:
@@ -436,19 +441,23 @@ def _parallax(tracks, vis, a, b):
     if Hm is None:
         return 0.0, n
     r = np.linalg.norm(cv2.perspectiveTransform(p[None], Hm)[0] - q, axis=1)
-    return float(np.median(r)), n
+    return float(np.mean(np.minimum(r, cap))), n
 
 
-def _best_pairs(tracks, vis, ks, caps):
-    """The best starting pair (score, a, b, parallax, shared tracks) for each parallax cap."""
+def _best_pairs(tracks, vis, ks, most=4):
+    """The best starting pairs, best first: (score, a, b, parallax, shared tracks). Each from another part of the shot or
+    of another width: where someone walks through the picture no start may work, and a second later every one does."""
     info = []
     for ia, a in enumerate(ks):
         for b in ks[ia + 1:]:
             par, n = _parallax(tracks, vis, a, b)
             if n >= 40:
-                info.append((a, b, par, n))
-    return [max(((min(par, cap) * math.sqrt(n), a, b, par, n) for a, b, par, n in info), key=lambda q: q[0])
-            for cap in caps] if info else []
+                info.append((par * math.sqrt(n), a, b, par, n))
+    out, apart = [], (ks[-1] - ks[0]) / 6
+    for q in sorted(info, reverse=True):
+        if len(out) < most and all(abs(q[1] - o[1]) + abs(q[2] - o[2]) > apart for o in out):
+            out.append(q)
+    return out
 
 
 # ---------------------------------------------------------------------------------- free-moving camera
@@ -461,20 +470,94 @@ def _flat(tracks, vis, lens):
     return out
 
 
+def _pair_poses(p, q, K):
+    """Every pose of frame b (frame a at the origin) worth starting from, best first: [(R, t, tracks that fit)].
+
+    Two frames often allow more than one answer. Tracks on one flat wall fit two (the homography's), and a long lens
+    sees a scene and its mirror image in depth, the camera turning the other way, almost alike. Which one is right only
+    shows once more frames join, so each gets its try."""
+    f, Ki = K[0, 0], np.linalg.inv(K)
+    x, y = np.c_[p, np.ones(len(p))] @ Ki.T, np.c_[q, np.ones(len(q))] @ Ki.T
+    turns = []
+    E, inl = cv2.findEssentialMat(p, q, K, method=cv2.RANSAC, prob=0.9999, threshold=1.0)
+    if E is not None and E.shape == (3, 3):
+        turns.append(cv2.recoverPose(E, p, q, K, mask=inl.copy())[1])
+    Hm, on = cv2.findHomography(p, q, cv2.RANSAC, 2.0)
+    if Hm is not None:
+        for R, n in zip(*(cv2.decomposeHomographyMat(Hm, K)[i] for i in (1, 3))):
+            if np.mean((x[on.ravel() > 0] @ n.ravel()) > 0) > 0.5:         # the wall is in front of the camera
+                turns.append(R)
+    flip = np.diag([1.0, 1.0, -1.0])
+    turns += [flip @ R @ flip for R in turns]
+
+    def off(R, t):                                                         # signed distance to the epipolar line, px
+        l = np.cross(t, x @ R.T)
+        m = np.cross(y, t) @ R
+        return f * np.sum(y * l, 1) / np.sqrt(l[:, 0] ** 2 + l[:, 1] ** 2 + m[:, 0] ** 2 + m[:, 1] ** 2 + 1e-18)
+
+    out = []
+    for R in turns:
+        w = np.ones(len(x))
+        for _ in range(15):                                                # the direction of travel for this turn
+            A = np.cross(x @ R.T, y)
+            t = np.linalg.svd(A * w[:, None], full_matrices=False)[2][-1]
+            w = 1.0 / (1.0 + off(R, t) ** 2) / np.maximum(np.linalg.norm(A, axis=1), 1e-9) ** 0.5
+        base = np.linalg.svd(t[None])[2][1:]                               # two directions across t
+        pose = lambda v: (cv2.Rodrigues(v[:3])[0] @ R, t + v[3:] @ base)
+        v = least_squares(lambda v: off(*pose(v)), np.zeros(5), loss='cauchy', max_nfev=30).x
+        R1, t1 = pose(v)
+        t1 = t1 / np.linalg.norm(t1)
+        e = off(R1, t1)
+        fit = np.abs(e) < 1.0
+        depth = lambda t_: _depths(x, y, R1, t_)
+        z0, z1 = depth(t1)
+        if np.sum(fit & (z0 > 0) & (z1 > 0)) < np.sum(fit & (z0 < 0) & (z1 < 0)):
+            t1, (z0, z1) = -t1, (-z0, -z1)
+        fit &= (z0 > 0) & (z1 > 0)
+        cost = float(np.sum(np.where((z0 > 0) & (z1 > 0), np.minimum(e ** 2, 4.0), 4.0)))
+        if all(np.linalg.norm(rvec(R1 @ o[1].T)) > 0.004 or np.abs(t1 @ o[2]) < 0.995 for o in out):
+            out.append((cost, R1, t1, fit))
+    out = sorted((o for o in out if o[3].sum() >= 20), key=lambda o: o[0])
+    return [o[1:] for o in out[:4] if o[0] < 1.5 * out[0][0] + 0.1 * len(p)]
+
+
+def _depths(x, y, R, t):
+    """Depth of each point in both frames, from its two rays (least squares)."""
+    u = x @ R.T                                                            # z1 * y = z0 * u + t
+    uu, yy, uy, ut, yt = (u * u).sum(1), (y * y).sum(1), (u * y).sum(1), u @ t, y @ t
+    d = uu * yy - uy ** 2
+    d = np.where(np.abs(d) < 1e-15, 1e-15, d)
+    return (uy * yt - yy * ut) / d, (uu * yt - uy * ut) / d
+
+
 def _reconstruct(tracks, vis, frames, pair, lens, solve, prior=None, log=None, outlier_px=3.0):
-    """Incremental reconstruction over `frames` (sorted indices), starting from `pair`. Inliers are
+    """Incremental reconstruction over `frames` (sorted indices), starting from `pair`, from each pose it allows. The
+    best of them (see _grow)."""
+    flat = _flat(tracks, vis, lens)
+    a, b = pair
+    ids = np.where(vis[:, a] & vis[:, b])[0]
+    got = None
+    for R, t, fit in _pair_poses(flat[ids, a], flat[ids, b], lens.K):
+        try:
+            r = _grow(tracks, vis, frames, pair, (R, t, ids[fit]), lens, solve, prior, log, outlier_px)
+        except (cv2.error, np.linalg.LinAlgError):
+            continue
+        if r is not None and (got is None or _better(r, got)):
+            got = r
+    return got
+
+
+def _grow(tracks, vis, frames, pair, start, lens, solve, prior=None, log=None, outlier_px=3.0):
+    """The reconstruction from one starting pose of the pair, a keyframe at a time. Inliers are
     chosen again after every bundle adjustment. Returns dict(R, T, X {pt: xyz}, lens, score, median,
     n_frames, vis (observations kept)) or None."""
     vis0, vis = vis, vis.copy()
     flat = _flat(tracks, vis0, lens)
     a, b = pair
-    ids = np.where(vis[:, a] & vis[:, b])[0]
-    E, inl = cv2.findEssentialMat(flat[ids, a], flat[ids, b], lens.K, method=cv2.RANSAC, prob=0.9999, threshold=1.0)
-    if E is None or E.shape != (3, 3):
-        return None
-    _, R, t, inl2 = cv2.recoverPose(E, flat[ids, a], flat[ids, b], lens.K, mask=inl.copy())
-    Rs, Ts = {a: np.eye(3), b: R}, {a: np.zeros(3), b: t.ravel()}
-    Xs = _triangulate(flat, vis, Rs, Ts, lens.K, [a, b], ids[inl2.ravel() > 0], min_angle_deg=0.5)
+    Rs, Ts = {a: np.eye(3), b: start[0]}, {a: np.zeros(3), b: start[1]}
+    Xs = _triangulate(flat, vis, Rs, Ts, lens.K, [a, b], start[2], min_angle_deg=0.5)
+    if len(Xs) < 60:                             # a distant wall: hardly any depth yet, but it holds the camera's turn
+        Xs = _triangulate(flat, vis, Rs, Ts, lens.K, [a, b], start[2], min_angle_deg=0.03)
     if len(Xs) < 20:
         return None
     reg = [a, b]
@@ -527,8 +610,7 @@ def _slide_lens(tracks, vis0, frames, rec, f, solve, prior, log, outlier_px):
             new = [i for i in np.nonzero(vis0[:, sorted(Rs)].sum(1) >= 2)[0].tolist() if i not in Xs]
             Xs.update(_triangulate(flat, vis0, Rs, Ts, lens.K, sorted(Rs), new))
             _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, lens, outlier_px)
-            e = _obs_errors(tracks, vis0, Rs, Ts, Xs, lens)[2]
-            now = robust_score(np.r_[e, np.full(max(0, int(vis0[:, frames].sum()) - len(e)), np.inf)])
+            now = _score(tracks, vis0, frames, Rs, Ts, Xs, lens)[0]
             if now > 1.1 * rec['score'] or (score is not None and now > 0.999 * score and mask == solve):
                 break
             score = now
@@ -537,15 +619,65 @@ def _slide_lens(tracks, vis0, frames, rec, f, solve, prior, log, outlier_px):
     return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, False, frames, log)
 
 
-def _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, nodal, frames, log):
+def _far_errors(tracks, vis, Rs, Ts, Xs, lens):
+    """Reprojection errors of the tracks that have no point in Xs, each with the best point these cameras allow for it,
+    however far away and however loosely its depth is known."""
+    cams = np.array(sorted(Rs))
+    ids = np.array([i for i in np.nonzero(vis[:, cams].sum(1) >= 2)[0].tolist() if i not in Xs], int)
+    if not len(ids):
+        return np.zeros(0)
+    R, T = np.array([Rs[c] for c in cams]), np.array([Ts[c] for c in cams])
+    see = vis[np.ix_(ids, cams)]
+    uv = np.where(see[..., None], tracks[np.ix_(ids, cams)], 0.0)
+    ray = np.where(see[..., None], (lens.undistort(uv.reshape(-1, 2)).reshape(uv.shape) - lens.centre) / lens.f, 0.0)
+    A = np.concatenate([ray[..., k:k + 1] * np.c_[R[:, 2], T[:, 2]][None] - np.c_[R[:, k], T[:, k]][None] for k in (0, 1)], 1)
+    A *= np.tile(see, (1, 2))[..., None]
+    near = np.linalg.svd(A)[2][:, -1]                                      # homogeneous: a point, or a direction
+    far = np.linalg.svd(A[..., :3])[2][:, -1]
+    best = np.full(see.shape, np.inf)
+    for P in (near, np.c_[far, np.zeros(len(far))]):
+        c = np.einsum('fij,nj->nfi', R, P[:, :3]) + P[:, None, 3:] * T[None]
+        c *= np.where(np.sum(np.sign(c[..., 2]) * see, 1) < 0, -1.0, 1.0)[:, None, None]
+        x = c[..., :2] / np.where(np.abs(c[..., 2]) < 1e-12, 1e-12, c[..., 2])[..., None]
+        e = np.linalg.norm(lens.distort((lens.centre + lens.f * x).reshape(-1, 2)).reshape(x.shape) - uv, axis=2)
+        e = np.where((c[..., 2] <= 0) | (np.linalg.norm(x, axis=2) > lens.r_max()), np.inf, e)
+        cost = lambda q: np.sum(np.where(see, np.minimum(q, 2.0), 0.0) ** 2, 1)
+        best = np.where((cost(e) < cost(best))[:, None], e, best)
+    return best[see]
+
+
+def _score(tracks, vis0, frames, Rs, Ts, Xs, lens, nodal=False):
+    """(score, median error of the points, every error) of a keyframe solve. The score is over every observation, so what nothing
+    explains counts as a miss. A track too far away to have a depth is no miss: under the right lens a distant wall
+    has none, and a wrong lens that bends it into depth must not win for that."""
     e = _obs_errors(tracks, vis0, Rs, Ts, Xs, lens, nodal)[2]
-    med = float(np.median(e)) if len(e) else 1e9
-    seen = int(vis0[:, frames].sum())           # what no point explains counts as a miss
-    score = robust_score(np.r_[e, np.full(max(0, seen - len(e)), np.inf)])
+    far = np.zeros(0) if nodal else _far_errors(tracks, vis0, Rs, Ts, Xs, lens)
+    every = np.r_[e, far, np.full(max(0, int(vis0[:, frames].sum()) - len(e) - len(far)), np.inf)]
+    return robust_score(every), float(np.median(e)) if len(e) else 1e9, every
+
+
+def _better(a, b):
+    """Does solve a explain the shot better than b? Errors count up to four times the tighter one's typical error: past
+    that a track is simply not explained. With a wide limit, people walking through the shot drown the difference."""
+    clip = _limit(a, b)
+    return robust_score(a['every'], clip) < robust_score(b['every'], clip)
+
+
+def _clean(r):
+    """Does the solve explain nearly every observation, down to the noise of the tracks?"""
+    return r['median'] < 1.0 and float(np.mean(r['every'] < 4.0 * r['median'])) > 0.85
+
+
+def _limit(*recs):
+    return float(np.clip(4.0 * min(r['median'] for r in recs), 0.4, 2.0))
+
+
+def _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, nodal, frames, log):
+    score, med, every = _score(tracks, vis0, frames, Rs, Ts, Xs, lens, nodal)
     if log:
         log(f'    {"tripod" if nodal else "moving"}: f={lens.f:.1f}px k=({lens.k1:+.4f}, {lens.k2:+.4f})  '
             f'frames {len(Rs)}/{len(frames)}  points {len(Xs)}  median {med:.3f}px  score {score:.3f}px')
-    return dict(R=Rs, T=Ts, X=Xs, lens=lens, score=score, median=med, n_frames=len(Rs), vis=vis, nodal=nodal)
+    return dict(R=Rs, T=Ts, X=Xs, lens=lens, score=score, median=med, n_frames=len(Rs), vis=vis, nodal=nodal, every=every)
 
 
 def _adjust(tracks, vis, Rs, Ts, Xs, lens, fix, solve, nodal=False, prior=None, **kw):
@@ -686,10 +818,13 @@ def _reconstruct_nodal(tracks, vis, frames, lens, solve, prior=None, log=None, o
         return None
     Xs = _directions(flat, vis, Rs, lens, range(len(tracks)))
     vis0, vis = vis, vis.copy()
-    for _ in range(2):
+    for _ in range(6):                                                    # until the inliers have settled
+        if len(Xs) < 10:                                                   # nothing in this shot only turns
+            return None
         r = _adjust(tracks, vis, Rs, Ts, Xs, lens, a, solve, nodal=True, prior=prior, tol=1e-4)
         Rs, Ts, Xs, lens = r['R'], r['T'], r['X'], r['lens']
-        _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, lens, outlier_px, nodal=True)
+        if _select_inliers(tracks, vis0, vis, Rs, Ts, Xs, lens, outlier_px, nodal=True) < 0.005 * vis0.sum():
+            break
     return _keyframe_result(tracks, vis0, vis, Rs, Ts, Xs, lens, True, frames, log)
 
 
@@ -716,11 +851,11 @@ def _lens_terms(tracks, rec, solve, prior, log):
 
 # ---------------------------------------------------------------------------------- public entry point
 
-START_FOVS = (55.0, 18.0, 35.0, 85.0)  # focal unknown: solved from the first; the others only if that fails
+START_FOVS = (55.0, 18.0, 35.0, 85.0)  # focal unknown: solved from the first two; the others only if those fail
 LADDER_FOVS = (10.0, 20.0, 38.0, 70.0)       # then tried from that solution (see _slide_lens)
-PAIR_CAPS = (12.0, 40.0, 100.0)      # px of parallax worth having in the starting pair: close, wider, widest
 SEARCH_PER_FRAME = 90                # tracks per frame while choosing the lens,
 POLISH_PER_FRAME = 40                # and in the first polish. The final solve uses them all
+LONG = 6                             # keyframes: a track this long is long enough
 SAME_LENS = 0.12                     # |log focal ratio| below this: the same answer
 RIVAL = 1.01                         # another lens whose score is within 1% of the best cannot be ruled out
 MEASURED_BELOW = 0.02                # focal known to better than 2% from the tracks alone = 'measured'
@@ -732,7 +867,7 @@ def focal_of_lens(mm, sensor_width_mm, W):
     return mm / sensor_width_mm * W
 
 
-def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', mode='auto', nodal_px=1.5,
+def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', mode='auto',
                  n_keyframes=30, outlier_px=3.0, log=print):
     """Solve a camera from point tracks (N, F, 2), nan where a track is not visible.
 
@@ -747,7 +882,8 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
     Lens), K (3,3), focal, focal_sigma_pct (one standard error, None if given), focal_source ('given',
     'measured' or, when the tracks alone leave it looser than 2%, 'inferred'), distortion (k1, k2),
     distortion_source ('given', 'measured', 'none needed' or 'assumed none'), points (N,3) (nan where not
-    triangulated; unit directions for a tripod solve), per-frame median reprojection px, rms_px, mode,
+    triangulated; unit directions for a tripod solve), follow (the share of all observations this
+    camera explains), per-frame median reprojection px, rms_px, mode,
     keyframes, the init pair and its parallax."""
     log = log or (lambda *a: None)
     tracks = np.asarray(tracks, np.float64)
@@ -765,22 +901,28 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
               ([focal] if focal else ([focal_prior[0]] if focal_prior else []) + [focal_of_fov(v, W) for v in START_FOVS])]
 
     sub = _spread(tracks, vis_all, ks, SEARCH_PER_FRAME)
-    pairs = _best_pairs(_flat(tracks, vis_all, starts[0])[sub], vis_all[sub], ks, PAIR_CAPS)
+    pairs = _best_pairs(_flat(tracks, vis_all, starts[0])[sub], vis_all[sub], ks)
     best = pairs[0] if pairs else None
     par = best[3] if best else 0.0
     log(f'camera solve: {N} tracks x {F} frames, {len(ks)} keyframes, best pair parallax {par:.2f}px')
 
     # 1-2: the keyframe reconstruction, on part of the tracks. The lens is free from the first adjustment on
-    def recon(nodal, look=False):
-        use = np.arange(N) if nodal and not look else sub
+    def recon(nodal, seen=None):
+        """The best reconstruction over the starting lenses (and pairs). For a tripod: on part of the tracks, or from
+        that solve's lens on all of them (seen)."""
+        use = sub if seen is None else np.arange(N)
         kt, kv = tracks[use], vis_all[use]
         got, tried = None, []
+
+        def agreed(best, others):
+            return any(r['start'] != best['start'] and abs(math.log(r['lens'].f / best['lens'].f)) < 0.01 and
+                       robust_score(r['every'], _limit(r, best)) < 1.02 * robust_score(best['every'], _limit(r, best)) for r in others)
         free = not (nodal or focal or focal_prior)
         ways = [None] if nodal else list(dict.fromkeys(q[1:3] for q in pairs))
         # two lenses from each starting pair; the other lenses only while nothing has worked
-        for k, (ln, pair) in enumerate([(ln, q) for q in ways for ln in starts[:2]] +
+        for k, (ln, pair) in enumerate([(seen['lens'], None)] if seen else [(ln, q) for q in ways for ln in starts[:2]] +
                                        [(ln, q) for ln in starts[2:] for q in ways]):
-            if got is not None and not nodal and (not free or k >= 2 * len(ways)):
+            if got is not None and not nodal and k >= 2 * len(ways):
                 break
             try:
                 kw = dict(prior=prior, log=log, outlier_px=outlier_px)
@@ -790,11 +932,12 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
                 r = None
             if r is None or r['n_frames'] < max(3, len(ks) // 2):
                 continue
-            r['use'] = use
+            r['use'], r['start'] = use, (ln.f, pair)
             tried.append(r)
-            if got is None or (r['n_frames'], -r['score']) > (got['n_frames'], -got['score']):
+            if got is None or _better(r, got):
                 got = r
-            if got['n_frames'] == len(ks) and got['score'] < 1.0 or nodal and mode == 'auto' and par > nodal_px:
+            # done once nearly everything is explained; a lens that was not given needs a second start that agrees
+            if _clean(got) and (focal or focal_prior or agreed(got, tried)) or nodal and k and got['score'] > 1.0:
                 break
         if got is None or not free:
             return got
@@ -802,7 +945,7 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
         # as 81 deg, "+-1.7%"). So slide that solution to other lenses and keep what explains the most
         far = lambda a, b: abs(math.log(a / b)) > SAME_LENS
         held = []
-        for _ in range(2):
+        for _ in range(0 if _clean(got) and agreed(got, tried) else 2):
             base = got
             for f1 in (focal_of_fov(v, W) for v in LADDER_FOVS):
                 if all(far(f1, t['lens'].f) for t in tried) and all(far(f1, h) for h in held):
@@ -811,30 +954,35 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
                     if r is not None:
                         r['use'] = use
                         tried.append(r)
-                        if (r['n_frames'], -r['score']) > (got['n_frames'], -got['score']):
+                        if _better(r, got):
                             got = r
             if got is base:
                 break
             held = []
-        got['rivals'] = [t['lens'].f for t in tried if t['score'] < RIVAL * got['score'] and
+        score = lambda r: robust_score(r['every'], _limit(*tried))
+        got = min(tried, key=score)
+        got['rivals'] = [t['lens'].f for t in tried if score(t) < RIVAL * score(got) and
                          t['n_frames'] >= got['n_frames'] and far(t['lens'].f, got['lens'].f)]
         return got
 
-    if mode == 'nodal' or best is None or (mode == 'auto' and par <= nodal_px):
+    if mode == 'nodal' or best is None:
         rec = recon(True)
+        rec = rec and recon(True, rec) or rec
     elif mode == 'free':
         rec = recon(False)
     else:
         # parallax by homography also shows up when a tripod shot was filmed through a bent lens. So see
-        # whether turning alone, with the lens free to bend, explains the tracks
-        still = recon(True, look=True)
-        still = recon(True) if still is not None and still['median'] < 2.0 else None
-        rec = still if still is not None and still['median'] < 1.0 else None
-        moving = recon(False)
-        # it must fit better and explain more: on a tripod shot a few far tracks always look like parallax
-        if rec is None or (moving is not None and moving['median'] < 0.87 * rec['median'] and
-                           moving['score'] < rec['score']):
+        # whether turning alone, with the lens free to bend, explains the tracks: nearly all of them, and it is a tripod
+        still = recon(True)
+        if still is not None and not _clean(still) and still['median'] < 0.5:        # ask all tracks before giving it up
+            still = recon(True, still) or still
+        moving = recon(False) if still is None or not _clean(still) else None
+        # moving must fit better and explain more: on a tripod shot a few far tracks always look like parallax
+        if moving is not None and (still is None or moving['median'] < 0.87 * still['median'] and
+                                   moving['score'] < still['score']):
             rec = moving
+        else:
+            rec = still if still is None or len(still['use']) == N else recon(True, still) or still
     if rec is None:
         raise RuntimeError('camera solve failed: no reconstruction')
     nodal = rec['nodal']
@@ -915,13 +1063,15 @@ def solve_camera(tracks, W, H, focal=None, focal_prior=None, distortion='auto', 
         pts[p] = X
     ep, ec, ev = _obs_errors(tracks, vis, Rs, Ts, Xs, lens, nodal)
     per_frame = np.array([np.median(ev[ec == c]) if (ec == c).any() else np.nan for c in range(F)])
+    far = np.zeros(0) if nodal else _far_errors(tracks, vis_all, Rs, Ts, Xs, lens)
+    follow = float((len(ev) + np.sum(far <= outlier_px)) / max(1, vis_all[:, sorted(Rs)].sum()))
     dropped = len(_obs_errors(tracks, vis_all, Rs, Ts, Xs, lens, nodal)[2]) - len(ev)
     out = dict(R_wc=R_wc, t_wc=t_wc, lens=lens, K=lens.K, focal=lens.f, W=W, H=H, points=pts, mode=mode,
                focal_sigma_pct=None if f_sigma is None else 100.0 * f_sigma, focal_source=source, focal_rivals=rivals,
                distortion=(lens.k1, lens.k2), distortion_source=k_source,
                per_frame_px=per_frame, rms_px=float(np.sqrt(np.mean(ev ** 2))) if len(ev) else None,
                median_px=float(np.median(ev)) if len(ev) else None, n_registered=len(Rs), n_points=len(Xs),
-               dropped_obs=dropped, keyframes=ks, init_pair=None if nodal else [int(best[1]), int(best[2])],
+               dropped_obs=dropped, follow=follow, keyframes=ks, init_pair=None if nodal else [int(best[1]), int(best[2])],
                parallax_px=par)
     log(f'camera solve done: {mode}, f={lens.f:.1f}px ({source}' + (f', +-{100 * f_sigma:.2f}%' if f_sigma else '') +
         f'), distortion ({lens.k1:+.4f}, {lens.k2:+.4f}) {k_source}, {len(Rs)}/{F} frames, {len(Xs)} points, '
