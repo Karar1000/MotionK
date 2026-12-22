@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .replica import STEP, _ease, _norm, _numbers, _to3d
+from .replica import STEP, _ease, _norm, _one_zero, _numbers, _to3d
 
 LAGS = (0, .05, .1, .15, .2, .3, .4, .6, .8, 1.2)                      # how far a scroll-driven value may trail, s
 
@@ -38,7 +38,7 @@ class Take:
             real = p.split('|')[-1]                                    # '::after|transform': a line under a link, mostly
             if real in STEP or real[0] in '#-' or real == 'will-change' or (p[0] == ':' and not pseudo):
                 continue
-            split = [_numbers(_norm(real, v)) for _, v in pts]
+            split = [_numbers(v) for v in _one_zero([_norm(real, v) for _, v in pts])]
             if real == 'transform':
                 split = [_to3d(*s) for s in split]
             if len({s[0] for s in split}) > 1 or not split[0][1]:

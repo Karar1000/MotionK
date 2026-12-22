@@ -124,6 +124,13 @@ def test_no_score_when_almost_nothing_was_compared():
     assert v['off_percent'] == .4 and not any('no score' in c for c in v['check'])
 
 
+def test_nothing_is_nothing_in_any_unit():
+    from motiontrack.web.replica import _one_zero, fit_channel
+    assert _one_zero(['50%', '20%', '0px']) == ['50%', '20%', '0%'] and _one_zero(['1px', '2%', '0px']) == ['1px', '2%', '0px']
+    c = fit_channel('border-top-left-radius', [f'{50 - 5 * k}%' for k in range(10)] + ['0px'] * 5, 1 / 30)
+    assert c['kind'] != 'steps' and len(c['s']) == 1, c
+
+
 def test_a_move_at_constant_speed_stops_where_it_stops():
     """300 to 700 ms at 30 fps starts and ends exactly on a frame: the samples alone also fit a longer, cut off move."""
     t = np.arange(60) * 1000 / 30

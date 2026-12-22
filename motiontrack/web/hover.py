@@ -39,11 +39,12 @@ def targets(still, size=(1440, 900), most=12, below=5000):
         got = [t for t in page.evaluate(PICK) if t['y'] < below]
         b.close()
     out, left = [], {}
-    for t in got:                                                      # no more than a few of each kind
+    for t in got:                                                      # no more than a few of each kind, and every kind before a second of one
         left[t['kind']] = left.get(t['kind'], 0) + 1
         if left[t['kind']] <= 3:
-            out.append(t)
-    return out[:most]
+            out.append((left[t['kind']], t))
+    keep = [t for _, t in sorted(out, key=lambda q: q[0])[:most]]
+    return [t for _, t in out if t in keep]
 
 
 def visits(T, fps, start=3.0, stay=1.0, lean=.6, rest=1.0, height=900):
@@ -67,21 +68,25 @@ def visits(T, fps, start=3.0, stay=1.0, lean=.6, rest=1.0, height=900):
 def record(bundle, out, fps=30, most=12, below=5000, say=print, page=None, size=(1440, 900), **kw):
     """Two recordings of the saved page (or of a local `page`) with the mouse visiting. Writes visits.json next to each."""
     import importlib
+    from concurrent.futures import ThreadPoolExecutor
     recorder = importlib.import_module('motiontrack.web.recorder')
+    kw.setdefault('pictures', False)
     T = targets(os.path.join(bundle, 'still.html'), most=most, below=below)
     say(f'{len(T)} kinds: ' + ', '.join(f"{t['kind']} {t['text']!r}" for t in T))
-    outs = []
-    for name, (start, stay, lean, rest) in dict(a=(3.0, .9, .5, .9), b=(3.43, 1.1, .6, 1.13)).items():
+    if not T:
+        return []
+
+    def one(name, start, stay, lean, rest):
         ev, log, last = visits(T, fps, start, stay, lean, rest)
         o = os.path.join(out, name)
         if page:
-            recorder.record_page(Path(page).resolve().as_uri(), o, fps=fps, frame_count=last + 3, viewport=size, collect_hints=False, watch=True, inputs=ev, **kw)
+            recorder.record_page(page if '://' in str(page) else Path(page).resolve().as_uri(), o, fps=fps, frame_count=last + 3, viewport=size, collect_hints=False, watch=True, inputs=ev, **kw)
         else:
             recorder.replay_bundle(bundle, o, collect_hints=False, watch=True, inputs=ev, frame_total=last + 3, **kw)
         Path(o, 'visits.json').write_text(json.dumps(log), encoding='utf-8')
-        outs.append(o)
-        say(o)
-    return outs
+        return o
+    with ThreadPoolExecutor(2) as pool:                                # each has its own browser and its own stopped clock
+        return [f.result() for f in [pool.submit(one, 'a', 3.0, .9, .5, .9), pool.submit(one, 'b', 3.43, 1.1, .6, 1.13)]]
 
 
 def _kin(names, id, target):
@@ -171,6 +176,9 @@ def hover_rules(bundle_a, bundle_b, size=(1440, 900)):
                 got = 'label', dict(shift=int(round((y1 - y0) / f['h'] * 100)))
             elif not f['words'] and not f['media'] and m['kin'] == 'inside' and f['h'] and f['w'] > .7 * t['w'] and f['h'] > .7 * t['h'] and max(abs(y1 - y0) / f['h'], abs(x1 - x0) / max(f['w'], 1)) > .85:
                 got = 'fill', dict(x=round((x0 - x1) / max(f['w'], 1), 2), y=round((y0 - y1) / f['h'], 2), radius=f['radius'])
+                edge = next((e for e in M if e['target'] is t and e['when'] == m['when'] and e['id'] == m['id'] and e['p'] == 'border-top-left-radius' and e.get('curve')), None)
+                if edge:                                               # its round edge may straighten on a clock of its own
+                    got[1]['edge'] = time(edge)
             elif f['media'] and abs(sx1 - sx0) > .004:
                 got = 'picture', dict(scale=[round(sx0, 3), round(sx1, 3)])
             elif m['kin'] == 'self' and max(abs(sx1 - sx0), abs(sy1 - sy0)) > .004:
@@ -198,6 +206,30 @@ def hover_rules(bundle_a, bundle_b, size=(1440, 900)):
     return seen
 
 
+def _stretch(A, id, skin, ms):
+    """How a trailing dot is pulled long on its way: a share per pixel it still has to go, up to a most. Or None.
+    `id` travels, `skin` is pulled: the same element, or one inside it."""
+    left, pull, until = [], [], dict(enter='lean', lean='leave', leave='end')
+    for m in ms:
+        V, S, a = A.ch[id, 'transform'][1], A.ch[skin, 'transform'][1], m['target'][m['when']]
+        for i, j in _moves(A, V[:, 12:14], a, min(m['target'][until[m['when']]], A.F - 1))[:1]:
+            if j < min(m['target'][until[m['when']]], A.F - 1):        # it arrived, so where it was going is known
+                left += np.linalg.norm(V[j, 12:14] - V[i:j, 12:14], axis=1).tolist()
+                pull += ((np.linalg.norm(S[i:j, 0:3], axis=1) - np.linalg.norm(S[i:j, 4:7], axis=1)) / 2).tolist()
+    left, pull = np.array(left), np.array(pull)
+    if len(pull) < 6 or pull.max() < .02:
+        return None
+    most = float(np.max(pull))
+    part = (pull > .1 * most) & (pull < .9 * most)
+    if not part.any():
+        return None
+    per = float(np.median(pull[part] / left[part]))
+    seen = left > 1                                                    # the frame the mouse jumps in is not a pull yet
+    if np.median(np.abs(np.minimum(per * left, most) - pull)[seen]) > .1 * most:
+        return None
+    return dict(per_px=round(per, 5), most=round(most, 3))
+
+
 def _cursor(A, M, F, time):
     """An element that goes wherever the mouse goes, and what it does over things that can be clicked."""
     by = {}
@@ -220,14 +252,19 @@ def _cursor(A, M, F, time):
         d, c = sorted(curves, key=lambda q: q[0])[len(curves) // 2]
         from .recipe import _ease_name
         r, f = dict(seconds=d, ease=_ease_name(c)), F.get(id, {})
+        parts = [k for k, p in A.ch if p == 'transform' and A.ch[k, p][1].shape[1] == 16 and _kin(A.names, k, id) in ('self', 'inside')]
         g = next((m for m in M if m['id'] == id and m['when'] == 'enter' and m['p'] in ('::before|transform', '::after|transform')), None)
         if g:
             (_, _, s0, _), (_, _, s1, _) = _shape(g)
             r['size'], r['over'] = [round(s * f['before'], 1) for s in (s0, s1)], time(g)
         else:                                                          # or an element of its own inside the one that travels
-            g = next((m for m in M if m['when'] == 'enter' and m['p'] == 'transform' and A.names[m['id']][3] == id and F.get(m['id'])), None)
-            if g and abs(_shape(g)[1][2] - _shape(g)[0][2]) > .01:
+            grows = lambda a, b: abs(b[2] - a[2]) > .01 and max(abs(a[2] - a[3]), abs(b[2] - b[3])) < .01      # not the one that is pulled long
+            g = next((m for m in M if m['when'] == 'enter' and m['p'] == 'transform' and m['id'] in parts and m['id'] != id and F.get(m['id'], {}).get('w') and grows(*_shape(m))), None)
+            if g:
                 r['size'], r['over'] = [round(q[2] * F[g['id']]['w'], 1) for q in _shape(g)], time(g)
+        pull = next(filter(None, (_stretch(A, id, k, ms) for k in parts)), None)
+        if pull:
+            r['stretch'] = pull
         blend = [f.get('blend'), f.get('blendBefore')]
         r['invert'] = any(q in ('difference', 'exclusion') for q in blend)
         return r

@@ -9,14 +9,15 @@ nav{position:absolute;left:300px;top:20px}nav a,.b{color:inherit;text-decoration
 .m{display:inline-block;overflow:hidden;height:24px}.w{display:inline-block;height:24px;position:relative;transition:transform .6s cubic-bezier(0,0,.58,1)}
 .w i{font-style:normal;position:absolute;left:0;top:100%}nav a:hover .w,.b:hover .w{transform:translateY(-100%)}
 .b{position:absolute;left:300px;top:200px;width:200px;height:60px;border-radius:30px;overflow:hidden;background:#111;color:#fff;transition:scale .5s linear}.b:hover{scale:1.1 1}
-.f{position:absolute;inset:0;background:#e42;transform:translateY(100%);transition:transform .4s linear}.b:hover .f{transform:none}.b .m{position:relative;margin:18px 60px}
+.f{position:absolute;inset:0;background:#e42;border-radius:50% 50% 0 0;transform:translateY(100%);transition:transform .4s linear,border-radius .7s linear}.b:hover .f{transform:none;border-radius:0}.b .m{position:relative;margin:18px 60px}
 #dot{position:fixed;left:0;top:0;width:40px;height:40px;margin:-20px;pointer-events:none;mix-blend-mode:difference}
-#dot b{display:block;width:40px;height:40px;border-radius:50%;background:#fff;transform:scale(.25);transition:transform .2s linear}#dot.over b{transform:scale(1)}
+#dot s{display:block}#dot b{display:block;width:40px;height:40px;border-radius:50%;background:#fff;transform:scale(.25);transition:transform .2s linear}#dot.over b{transform:scale(1)}
 #loop{position:absolute;left:20px;top:500px;width:40px;height:40px;background:#33c;animation:l 1.7s linear infinite}@keyframes l{to{transform:translateX(300px)}}
 </style></head><body><nav><a href="#"><span class=m><span class=w>Work<i>Work</i></span></span></a></nav>
-<a class=b href="#"><span class=f></span><span class=m><span class=w>Start<i>Start</i></span></span></a><div id=loop></div><div id=dot><b></b></div><script>
-const dot=document.getElementById('dot');let first=true;
-addEventListener('mousemove',e=>{const to=`translate(${e.clientX}px, ${e.clientY}px)`;if(first){dot.style.transform=to;first=false;return}
+<a class=b href="#"><span class=f></span><span class=m><span class=w>Start<i>Start</i></span></span></a><div id=loop></div><div id=dot><s><b></b></s></div><script>
+const dot=document.getElementById('dot');let first=true,goal=[0,0];
+const pull=()=>{const m=new DOMMatrix(getComputedStyle(dot).transform),x=goal[0]-m.e,y=goal[1]-m.f,s=Math.min(Math.hypot(x,y)*.002,.2);dot.firstChild.style.transform=`rotate(${Math.atan2(y,x)}rad) scale(${1+s}, ${1-s})`;requestAnimationFrame(pull)};pull();
+addEventListener('mousemove',e=>{const to=`translate(${e.clientX}px, ${e.clientY}px)`;goal=[e.clientX,e.clientY];if(first){dot.style.transform=to;first=false;return}
 dot.animate([{transform:getComputedStyle(dot).transform},{transform:to}],{duration:400,easing:'linear',fill:'forwards'})});
 addEventListener('mouseover',e=>dot.classList.toggle('over',!!e.target.closest('a')))</script></body></html>'''
 
@@ -42,6 +43,8 @@ def test_what_links_and_buttons_do(rules):
     near(link['label']['in'], .6, 'ease-out')
     assert abs(button['fill']['in']['y'] - 1) < .02 and button['fill']['in']['x'] == 0
     near(button['fill']['in'], .4, 'none')
+    near(button['fill']['in']['edge'], .7, 'none')                     # the round edge has a clock of its own, and ends in 0px where it began in %
+    near(button['fill']['out']['edge'], .7, 'none')
     assert button['self']['in']['scale'] == [1.1, 1.0] and button['self']['out']['scale'] == [1.1, 1.0]
     near(button['self']['in'], .5, 'none')
 
@@ -51,6 +54,7 @@ def test_the_dot_that_follows_the_mouse(rules):
     near(dot, .4, 'none')
     assert dot['size'] == [10, 40] and dot['invert']
     near(dot['over'], .2)
+    assert abs(dot['stretch']['per_px'] - .002) < 1e-4 and abs(dot['stretch']['most'] - .2) < .005
 
 
 def test_a_loop_does_not_belong_to_the_mouse(rules):
