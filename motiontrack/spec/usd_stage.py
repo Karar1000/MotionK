@@ -98,6 +98,18 @@ def open_stage(path_or_text, backend=None):
 
 
 # ---------------------------------------------------------------------- pxr backend
+def _check_clips(prim, path):
+    """Value clips keep a prim's motion in other files. USD plays a prim whose clip file is missing as standing still."""
+    from pxr import Usd
+    if not prim.HasAuthoredMetadata('clips'):
+        return
+    api = Usd.ClipsAPI(prim)
+    for name in api.GetClips():
+        for asset in api.ComputeClipAssetPaths(name):
+            if not asset.resolvedPath:
+                raise UsdReadError(f'{path} takes its motion from the clip file {asset.path}, which cannot be found')
+
+
 def _open_pxr(src, is_text):
     from pxr import Sdf, Tf, Usd, UsdGeom
 
@@ -138,6 +150,7 @@ def _open_pxr(src, is_text):
                 a = p.GetAttribute(name)
                 if a and a.HasAuthoredValue():
                     out.attrs[name] = (sorted(animated(a)), lambda tc, a=a, keep=stage: a.Get(Usd.TimeCode(tc)))
+        _check_clips(p, path)
         prims.append(out)
         by_path[path] = out
     return Stage('pxr', prims, str(UsdGeom.GetStageUpAxis(stage)), float(UsdGeom.GetStageMetersPerUnit(stage)),
@@ -160,7 +173,7 @@ _SCAN = {o: re.compile(f'{_STRING}|{_ASSET}|#[^\n]*|[{re.escape(o + c)}]', re.DO
 _NUM = r'[-+]?(?:inf|nan|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)'
 _NUM_RE = re.compile(_NUM)
 _SAMPLE = re.compile(rf'({_NUM})\s*:\s*(None\b|\((?:[^()]|\([^()]*\))*\)|{_STRING}|{_NUM})\s*(?:,|$)')
-_ARCS = {'references', 'payload', 'payloads', 'inherits', 'specializes', 'variantSets', 'subLayers'}
+_ARCS = {'references', 'payload', 'payloads', 'inherits', 'specializes', 'variantSets', 'subLayers', 'clips'}
 
 
 def _line(text, pos):

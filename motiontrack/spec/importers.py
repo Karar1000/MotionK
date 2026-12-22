@@ -6,6 +6,7 @@ import base64
 import json
 import math
 import os
+import re
 import warnings
 from pathlib import Path
 
@@ -49,6 +50,33 @@ def _read_gltf_accessor(gltf, bufs, acc_idx):
         return out if w > 1 else out[:, 0]
     arr = np.frombuffer(raw, dtype=dt, count=count * w, offset=offset).astype(np.float64)
     return arr.reshape(count, w) if w > 1 else arr
+
+
+def _import_gltf_zoom(doc, gltf, bufs, names, ch, samplers, prov):
+    """KHR_animation_pointer on a camera's yfov -> a `focal_length` channel. Returns its last time in seconds."""
+    pointer = (ch['target'].get('extensions') or {}).get('KHR_animation_pointer', {}).get('pointer', '')
+    m = re.fullmatch(r'/cameras/(\d+)/perspective/yfov', pointer)
+    if not m:
+        warnings.warn(f'glTF animates {pointer or "an unnamed property"}, which is not imported')
+        return 0.0
+    cam, samp = int(m.group(1)), samplers[ch['sampler']]
+    t, yfov = (np.asarray(_read_gltf_accessor(gltf, bufs, samp[k]), np.float64) for k in ('input', 'output'))
+    if samp.get('interpolation') == 'CUBICSPLINE':               # in-tangent, value, out-tangent
+        yfov = yfov[1::3]
+    last = 0.0
+    for idx, node in enumerate(gltf.get('nodes', ())):
+        if node.get('camera') != cam or not len(t):
+            continue
+        lens = doc['entities'][names[idx]]['lens']
+        w_px, h_px = lens['image_px']
+        # glTF knows angles only: without a stated sensor, millimetres are those of one 36 mm wide
+        sensor = (gltf['cameras'][cam].get('extras') or {}).get('sensor_mm') or [36.0, 36.0 * h_px / w_px]
+        lens.update(sensor_mm=[float(x) for x in sensor], focal_length_mm=lens['fy'] * float(sensor[1]) / h_px)
+        doc['channels'].append({
+            'id': f'{names[idx]}.focal_length', 'target': names[idx], 'property': 'focal_length', 'type': 'scalar', 'unit': 'mm',
+            'samples': {'t': t.copy(), 'v': 0.5 * float(sensor[1]) / np.tan(0.5 * yfov)}, 'provenance': dict(prov)})
+        last = float(t[-1])
+    return last
 
 
 def from_gltf(path_or_dict, base_dir=None, fps=24.0):
@@ -132,6 +160,9 @@ def from_gltf(path_or_dict, base_dir=None, fps=24.0):
             tgt = ch.get('target') or {}
             nidx = tgt.get('node')
             path = tgt.get('path')
+            if path == 'pointer':
+                max_t = max(max_t, _import_gltf_zoom(doc, gltf, bufs, names, ch, samplers, prov))
+                continue
             if nidx is None or path not in ('translation', 'rotation', 'scale'):
                 continue
             samp = samplers[ch['sampler']]

@@ -153,3 +153,15 @@ def test_an_effect_that_builds_on_its_last_picture_keeps_its_speed(tmp_path):
             got[name] = page.evaluate(read, ts)
         b.close()
     assert got['once'] - got['early'] == 80 and got['twice'] == got['back'] == got['once'], got
+
+
+def test_a_value_looked_up_again_every_frame_is_still_one_value(tmp_path):
+    lazy = PAGE.replace("const draw=()=>{const s=performance.now()/1000;", "const draw=()=>{const s=performance.now()/1000,[turn,grow,tint]=['uTurn','uGrow[0]','uTint'].map(u);")
+    assert lazy != PAGE
+    r = _record(tmp_path, lazy, 1.6)
+    M = json.loads((tmp_path / 'out' / 'motion.json').read_text(encoding='utf-8'))
+    for c, g in zip(r['canvas'], M['gl']['canvases']):
+        assert c['off_worst'] < 1.0, c['off']
+        assert len(g['segs']) <= 3, [(s['at'], s['n']) for s in g['segs']]      # not one stretch per frame
+        ch = {x['p']: x for x in g['ch']}
+        assert len(ch['gl|--uTurn']['s']) == 1 and ch['gl|--uGrow']['s'][0][4] == 'power2.out'

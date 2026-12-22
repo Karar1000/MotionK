@@ -127,6 +127,8 @@ dev/                    debug and fast-iteration scripts (resume_spline.py rerun
 
 ```
 pip install -r requirements.txt          # plus a CUDA build of PyTorch
+pip install -r requirements-web.txt      # optional: website capture
+pip install -r requirements-usd.txt      # optional: .usdc / .usdz and composed USD files
 git clone https://github.com/facebookresearch/cowtracker third_party/cowtracker-main
 git clone https://github.com/aharley/alltracker         third_party/alltracker-master
 # model weights go in third_party/weights/ (cowtracker_model.pth, alltracker.pth): see each project's README

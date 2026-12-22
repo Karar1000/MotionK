@@ -6,5 +6,5 @@ trimesh>=5.2
 embreex            # fast ray casting for trimesh
 torch>=2.11        # CUDA build: https://pytorch.org/get-started/locally/
 threadpoolctl>=3.5 # caps OpenBLAS threads at runtime (see motiontrack/__init__.py)
-usd-core>=25.8     # optional: reads .usdc / .usdz and USD files with references or variants; plain .usda works without it
+# optional extras: requirements-web.txt (website capture), requirements-usd.txt (binary and composed USD files)
 matplotlib         # dev plots only
