@@ -12,6 +12,7 @@ import base64
 import json
 import math
 import os
+import warnings
 import struct
 
 import numpy as np
@@ -163,6 +164,8 @@ def to_gltf(doc, embed_buffer=True, bin_uri=None):
         if target not in node_idx:
             continue
         prop = ch.get('property')
+        if prop == 'matrix':
+            warnings.warn(f'{target}: glTF cannot animate a sheared matrix, so its motion is not exported')
         if prop not in ('translation', 'rotation', 'scale'):
             continue
         t, v = _sample_channel(ch, doc, default_t)

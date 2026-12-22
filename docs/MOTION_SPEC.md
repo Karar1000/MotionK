@@ -310,7 +310,7 @@ Readers ignore unknown fields and unknown extensions that are not required.
 
 | Format | How the spec maps |
 |---|---|
-| USD | `world3d` = USD stage with `upAxis Y`, `metersPerUnit`. `samples` → time samples; `curve` bezier keys → USD splines (v25.08+), else baked samples. Quaternion rotation → `xformOp:orient`. |
+| USD | `world3d` = USD stage with `upAxis Y`, `metersPerUnit`. `samples` → time samples; `curve` bezier keys → USD splines (v25.08+), else baked samples. Quaternion rotation → `xformOp:orient`. Camera lens values are written in tenths of a scene unit, as USD defines them. **Import** gives every prim its world pose (parents applied, all transform ops evaluated) in metres, Y up; a prim keeps its own axes, and `ref` holds its path and the file's `meters_per_unit`. A pose sheared by its parents has no exact translation/rotation/scale and becomes a `matrix` channel (`mat4`, row-major, column vectors: translation in the last column). |
 | glTF 2.0 | `samples` / `linear` / `slerp` keys → `LINEAR` samplers; `bezier` → `CUBICSPLINE` (exact for Hermite-compatible handles); `constant` → `STEP`. Cameras → glTF perspective cameras. |
 | Houdini / Blender | Bezier keys → keyframes with handles; quaternions → Euler with chosen order, unwrapped. Pivots and transform order go in `extensions`. |
 | GSAP / CSS / WAAPI | `tween` / `stagger` / `timeline` → `gsap.timeline()` or `@keyframes`; `map` + `scroll-range` → ScrollTrigger or CSS scroll-driven animations; `spring` → CSS `linear()` points or a spring in code. |

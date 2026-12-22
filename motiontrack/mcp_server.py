@@ -342,11 +342,11 @@ TOOLS = [
     },
     {
         'name': 'import_spec',
-        'description': 'Import glTF 2.0, USD ASCII (.usda), or Lottie JSON into a validated MotionK spec v1 document (P15/P20).',
+        'description': 'Import glTF 2.0, USD (.usda; .usdc and .usdz when usd-core is installed), or Lottie JSON into a validated MotionK spec v1 document (P15/P20).',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'src_path': {'type': 'string', 'description': 'Path to input .gltf, .usda, or Lottie .json file.'},
+                'src_path': {'type': 'string', 'description': 'Path to input .gltf, .usda/.usdc/.usdz, or Lottie .json file.'},
                 'out_path': {'type': 'string', 'description': 'Path to output .motionk.json file.'},
                 'format': {'type': 'string', 'enum': ['gltf', 'usd', 'lottie']},
             },
@@ -625,7 +625,7 @@ def _tool_import_spec(args):
 
     src = _resolve_path(args['src_path'])
     dst = _resolve_path(args['out_path'])
-    fmt = args.get('format') or _infer_format(src)
+    fmt = args.get('format') or _infer_format(src, reading=True)
     if fmt not in ('gltf', 'usd', 'lottie'):
         raise ValueError(f'Could not infer import format from {src!r}; pass format')
     if fmt == 'gltf':

@@ -211,6 +211,9 @@ def to_lottie(doc):
         })
         ind += 1
 
+    if not layers:
+        raise ValueError('Lottie holds 2D layers only and this document has no `layer2d` entities; export 3D motion as gltf or usd')
+
     return {
         'v': '5.7.4',
         'fr': fps,

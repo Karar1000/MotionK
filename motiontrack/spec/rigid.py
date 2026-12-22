@@ -120,5 +120,6 @@ def to_world_rows(doc, name):
     """Spec document -> (F, 4, 4) row-vector object->world matrices of one object3d entity (sample times)."""
     tr = arr(channel(doc, f'{name}.translation')['samples']['v']).reshape(-1, 3)
     q = arr(channel(doc, f'{name}.rotation')['samples']['v']).reshape(-1, 4)
-    sc = arr(channel(doc, f'{name}.scale')['samples']['v'])
+    sc = channel(doc, f'{name}.scale')
+    sc = arr(sc['samples']['v']).reshape(-1, 3 if sc['type'] == 'vec3' else 1)     # per axis, or uniform
     return np.array([compose_rows(a, b, c) for a, b, c in zip(tr, q, sc)])

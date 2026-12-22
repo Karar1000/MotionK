@@ -4,6 +4,7 @@ Generates a clean, self-contained .usda stage readable by Houdini, Blender, Unre
   - Stage metadata: `upAxis = "Y"`, `metersPerUnit`, `timeCodesPerSecond`, `startTimeCode`, `endTimeCode`
   - `object3d` entities -> `def Xform "<name>"` with `xformOp:translate`, `xformOp:orient` (quatf w,x,y,z), `xformOp:scale`
   - `camera` entities   -> `def Camera "<name>"` with `focalLength`, `horizontalAperture`, `verticalAperture`
+    and their offsets, in tenths of a scene unit as USD defines them
 
 Zero external dependencies beyond numpy.
 """
@@ -33,7 +34,7 @@ def _sample_channel(ch, doc, fps):
     if isinstance(s, dict) and 't' in s and 'v' in s:
         t = arr(s['t'])
         v = arr(s['v'])
-        w = {'scalar': 1, 'vec2': 2, 'vec3': 3, 'vec4': 4, 'quat': 4}.get(ch['type'], 1)
+        w = {'scalar': 1, 'vec2': 2, 'vec3': 3, 'vec4': 4, 'quat': 4, 'mat4': 16}.get(ch['type'], 1)
         v = v.reshape(-1, w)
         ok = np.isfinite(t) & np.all(np.isfinite(v), axis=1)
         return t[ok], v[ok]
@@ -138,20 +139,38 @@ def to_usda(doc):
                         lines.append(f'        {_fmt(fc)}: ({_fmt(vi[0])}, {_fmt(vi[1])}, {_fmt(vi[2])}),')
                     lines.append('    }')
 
+        if 'matrix' in ch_map and not ops:                       # sheared poses that have no exact TRS
+            t, v = _sample_channel(ch_map['matrix'], doc, fps)
+            rows = [np.reshape(m, (4, 4)).T for m in v]          # USD matrices are row-vector
+            text = ['(' + ', '.join('(' + ', '.join(_fmt(x) for x in r) + ')' for r in M) + ')' for M in rows]
+            ops.append('"xformOp:transform"')
+            if len(t) == 1:
+                lines.append(f'    matrix4d xformOp:transform = {text[0]}')
+            else:
+                lines.append('    matrix4d xformOp:transform.timeSamples = {')
+                lines += [f'        {_fmt(f_off + ti * fps)}: {m},' for ti, m in zip(t, text)]
+                lines.append('    }')
+
         if ops:
             lines.append(f'    uniform token[] xformOpOrder = [{", ".join(ops)}]')
 
         if kind == 'camera':
+            # USD states focal length, apertures and offsets in tenths of a scene unit (Blender and Solaris follow this)
             lens = ent.get('lens') or {}
-            img_px = lens.get('image_px') or [1920, 1080]
-            w_px, h_px = float(img_px[0]), float(img_px[1])
-            fx = float(lens.get('fx', w_px))
-            h_ap_mm = 36.0
-            v_ap_mm = h_ap_mm * (h_px / max(w_px, 1e-6))
-            focal_mm = fx * h_ap_mm / max(w_px, 1e-6)
-            lines.append(f'    float focalLength = {_fmt(focal_mm)}')
-            lines.append(f'    float horizontalAperture = {_fmt(h_ap_mm)}')
-            lines.append(f'    float verticalAperture = {_fmt(v_ap_mm)}')
+            w_px, h_px = (float(x) for x in lens.get('image_px') or lens.get('sensor_mm') or (1920, 1080))
+            h_ap = float((lens.get('sensor_mm') or [36.0])[0])
+            focal = float(lens['fx']) * h_ap / w_px if 'fx' in lens else float(lens.get('focal_length_mm', h_ap))
+            v_ap = focal * h_px / float(lens['fy']) if 'fy' in lens else h_ap * h_px / w_px
+            tenths = 0.01 / mpu                                  # millimetres -> tenths of a scene unit
+            lines.append(f'    float focalLength = {_fmt(focal * tenths)}')
+            lines.append(f'    float horizontalAperture = {_fmt(h_ap * tenths)}')
+            lines.append(f'    float verticalAperture = {_fmt(v_ap * tenths)}')
+            if 'cx' in lens:                                     # principal point off centre; pixel centres on integers
+                off = h_ap * (0.5 - (float(lens['cx']) + 0.5) / w_px)
+                lines.append(f'    float horizontalApertureOffset = {_fmt(off * tenths)}')
+            if 'cy' in lens:
+                off = v_ap * ((float(lens['cy']) + 0.5) / h_px - 0.5)
+                lines.append(f'    float verticalApertureOffset = {_fmt(off * tenths)}')
             lines.append(f'    float2 clippingRange = ({_fmt(lens.get("near", 0.01))}, {_fmt(lens.get("far", 1000.0))})')
 
         lines.append('}')
