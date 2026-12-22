@@ -249,3 +249,24 @@ def test_replay_with_override(tmp_path):
     # BGR: original is red (0, 0, 255), overridden is green (0, 255, 0)
     assert tuple(img_orig[50, 50]) == (0, 0, 255)
     assert tuple(img_rep[50, 50]) == (0, 255, 0)
+
+
+def test_paused_animations_wait_for_the_page(tmp_path):
+    """An animation the page created but has not started must stand still; play, reverse and speed must be respected."""
+    page = tmp_path / 'p.html'
+    page.write_text('''<body style="margin:0"><div id="a" style="width:10px;height:10px"></div><div id="b" style="width:10px;height:10px"></div><script>
+      const go = id => document.getElementById(id).animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(100px)' }], { duration: 500, fill: 'both' });
+      const a = go('a'), b = go('b'); a.pause(); let n = 0;
+      const tick = () => { n++; if (n === 10) a.play(); if (n === 30) { a.playbackRate = -1; a.play(); } requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+    </script></body>''', encoding='utf-8')
+    record_page(page.as_uri(), str(tmp_path / 'out'), fps=20, frame_count=45, viewport=(200, 100), collect_hints=False, watch=True)
+    frames = json.loads((tmp_path / 'out' / 'watch.json').read_text(encoding='utf-8'))
+    x = {'a': [], 'b': []}
+    for f in frames['frames']:
+        top = {v[1]: v[0] for v in f['box'].values() if v[2] == 10}
+        x['a'].append(top[0]); x['b'].append(top[10])
+    assert x['b'][:12] == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 100]
+    k = next(i for i, v in enumerate(x['a']) if v)
+    assert 6 <= k <= 12 and x['a'][k - 1:k + 10] == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    back = next(i for i in range(k + 10, 45) if x['a'][i] < 100)
+    assert back - k >= 17 and x['a'][back:back + 10] == [90, 80, 70, 60, 50, 40, 30, 20, 10, 0]

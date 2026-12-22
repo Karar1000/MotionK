@@ -353,18 +353,7 @@ async def _record_page_async(
 
                 # Deterministically step CSS/WAAPI animations on the exact frame clock so
                 # Chromium's per-process TimeClamper (0.1 ms jitter) cannot cause pixel diffs.
-                await page.evaluate("""(ms) => {
-                  if (!window.__motionkAnimStart) window.__motionkAnimStart = new WeakMap();
-                  const map = window.__motionkAnimStart;
-                  for (const a of document.getAnimations()) {
-                    if (!map.has(a)) {
-                      map.set(a, ms === 0 ? 0 : ms);
-                      try { a.pause(); } catch (_) {}
-                    }
-                    const t0 = map.get(a);
-                    try { a.currentTime = Math.max(0, ms - t0); } catch (_) {}
-                  }
-                }""", t_ms)
+                await page.evaluate('(t) => window.__motionk && window.__motionk.step(t)', t_ms)
 
                 await page.evaluate('(t) => { if (window.__motionkSeek) window.__motionkSeek(t); }', t_ms)
                 res = await cdp.send('HeadlessExperimental.beginFrame', {
