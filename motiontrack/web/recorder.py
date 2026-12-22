@@ -301,6 +301,8 @@ async def _record_page_async(
 
         cdp = await ctx.new_cdp_session(page)
         if watch:
+            if not ov_spec:                          # our own copy has nothing to write down
+                await ctx.add_init_script(path=os.path.join(HERE, 'glwatch.js'))
             await ctx.add_init_script(path=os.path.join(HERE, 'watch.js'))
 
         if ov_spec and ov_spec['kind'] == 'html':
@@ -309,9 +311,14 @@ async def _record_page_async(
         else:
             if ov_spec and ov_spec['kind'] == 'document':
                 # our own page at the site's address, so its fonts and images still count as same-origin
-                doc = Path(ov_spec['path']).read_text(encoding='utf-8')
-                await page.route(lambda u: u.split('#')[0] == url.split('#')[0],
-                                 lambda r: r.fulfill(body=doc, content_type='text/html; charset=utf-8'))
+                doc, served = Path(ov_spec['path']).read_text(encoding='utf-8'), []
+                # the browser spells addresses its own way: https://Example.com is asked for as https://example.com/
+                asked = (await page.evaluate('u => new URL(u).href', url)).split('#')[0]
+
+                async def serve(r):
+                    served.append(1)
+                    await r.fulfill(body=doc, content_type='text/html; charset=utf-8')
+                await page.route(lambda u: u.split('#')[0] == asked, serve)
             ours = bool(ov_spec and ov_spec['kind'] == 'document')
             try:
                 await page.goto(url, wait_until='domcontentloaded' if ours else 'load', timeout=20000)
@@ -321,6 +328,8 @@ async def _record_page_async(
                         [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))])''')
             except PlaywrightTimeout:                # one stuck request (often a video) must not sink the run
                 await page.wait_for_selector('body', timeout=5000, state='attached')
+            if ours and not served:                  # or the original would be compared with itself
+                raise RuntimeError(f'the browser never asked for our copy of {url}')
 
         if wait_fonts:
             await page.evaluate('() => document.fonts ? document.fonts.ready : Promise.resolve()')
@@ -415,6 +424,8 @@ async def _record_page_async(
                     pending_inputs = [t for t in pending_inputs if not t.done()]
             if watch:
                 still = await page.evaluate('() => window.__motionkWatch.still()')
+                if still.get('gl') is not None:
+                    Path(os.path.join(out_dir, 'gl.json')).write_text(json.dumps(still.pop('gl'), separators=(',', ':')), encoding='utf-8')
                 Path(os.path.join(out_dir, 'still.html')).write_text('<!doctype html>\n' + still.pop('html'), encoding='utf-8')
                 Path(os.path.join(out_dir, 'watch.json')).write_text(json.dumps(dict(frames=watched, **still), separators=(',', ':')), encoding='utf-8')
         finally:

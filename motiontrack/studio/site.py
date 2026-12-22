@@ -27,6 +27,9 @@ def _parts(n):
 
 def change(p, form, a, b):
     """'y 20 → 0 px' for a move from a to b, or '' when nothing visible changes."""
+    if p.startswith('gl|'):                              # a value of a canvas's own drawing program
+        d = [(x, y) for x, y in zip(a, b) if abs(x - y) > 1e-3]
+        return f"{p[5:]} {', '.join(f'{_num(x)} → {_num(y)}' for x, y in d[:4])}" if d else ''
     p = p.split('|')[-1]
     if p == 'transform' and len(a) in (6, 16):
         A, B = _parts(a), _parts(b)
@@ -46,7 +49,7 @@ def moves(M):
     """Every single move: a stretch of one property on one element. ease is None where the motion could only be
     copied point by point."""
     out = []
-    for c in M['ch']:
+    for c in M['ch'] + [c for g in M.get('gl', {}).get('canvases', []) for c in g['ch']]:
         if c['kind'] == 'steps' or c['p'] in HIDE or c['p'][0] == '#':
             continue
         run = []
@@ -114,6 +117,8 @@ def make_take(folder, r, size, asked):
                 off_median=r['off_median'], off_worst=r['off_worst'], worst_frame=r['worst_frame'], checked=r['checked'],
                 scroll=M['scroll'], asked_scroll=asked, travelled=round(travelled(M)), moves=mv, groups=groups(mv, M['names'], M['dt']),
                 names={i: name(M['names'], i) for i in ids}, boxes=boxes, clean=sum(m['ease'] is not None for m in mv),
+                canvas=[dict(id=c['id'], points=c['points'], off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
+                uncopied=[why for _, why in r.get('uncopied', [])],
                 astray=[dict(name=name(M['names'], i), px=px, frame=f) for i, px, f in r['astray'][:6]])
 
 
@@ -129,24 +134,33 @@ def _shrink(folder):
         list(pool.map(one, jobs))
     for which in ('original', 'ours'):
         shutil.rmtree(os.path.join(folder, which, 'frames'))
-        for f in ('capture.har', 'watch.json'):
+        for f in ('capture.har', 'watch.json', 'gl.json'):
             if os.path.isfile(os.path.join(folder, which, f)):
                 os.remove(os.path.join(folder, which, f))
     shutil.rmtree(os.path.join(folder, 'probe'), ignore_errors=True)
 
 
+def scored(take):
+    """A score says nothing when nearly all of the picture is video or canvas, which is not compared."""
+    return take['checked'] >= 25
+
+
 def verdict(take):
     """What the agent gets back: small, and it says what deserves a second look."""
-    look = []
-    if take['off_worst'] > 1:
+    look, ok = [], scored(take)
+    if not ok:
+        look.append('almost nothing could be compared, so there is no score: judge it by eye')
+    if ok and take['off_worst'] > 1:
         look.append(f"frame {take['worst_frame']} is {take['off_worst']}% off: look at it")
-    look += [f"{a['name']} is in the wrong place at frame {a['frame']}" for a in take['astray'][:3] if take['off_worst'] > 1]
+    look += [f"{a['name']} is in the wrong place at frame {a['frame']}" for a in take['astray'][:3] if ok and take['off_worst'] > 1]
     if take['travelled'] < .3 * take['asked_scroll']:
         look.append('the page hardly scrolled, so its intro was probably still running: raise start')
     if take['checked'] < 95:
         look.append(f"{100 - take['checked']:.0f}% of the picture is video or canvas and was not compared")
+    look += [f"a canvas is up to {c['off_worst']}% off: look at it" for c in take.get('canvas', []) if (c['off_worst'] or 0) > 5]
+    look += [f'a canvas could not be copied: {why}' for why in take.get('uncopied', [])]
     return dict(take=take.get('take'), kind='web', moving=len(take['names']), groups=len(take['groups']),
-                off_percent=take['off_median'], worst_percent=take['off_worst'], worst_frame=take['worst_frame'],
+                off_percent=take['off_median'] if ok else None, worst_percent=take['off_worst'] if ok else None, worst_frame=take['worst_frame'] if ok else None,
                 clean=f"{take['clean']}/{len(take['moves'])} moves have a clean curve", check=look or ['nothing stands out'])
 
 
@@ -177,7 +191,7 @@ def picture(s, frame, take, width=1500):
     return np.hstack([cv2.resize(x, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) for x in (a, b, d)])
 
 
-def export(s, take, path):
+def export(s, take, path, dots=False):
     """index.html: the page without its scripts, playing our motion. motion.json: the motion as data."""
     os.makedirs(path, exist_ok=True)
     src = os.path.join(s.dir, take['folder'])
@@ -186,4 +200,9 @@ def export(s, take, path):
     keep = {k: take[k] for k in ('url', 'fps', 'off_median', 'off_worst', 'scroll', 'groups', 'names', 'moves')}
     with open(os.path.join(path, 'motion.json'), 'w', encoding='utf-8') as g:
         json.dump(keep, g, ensure_ascii=False, indent=1)
-    return path
+    if not dots:
+        return []
+    from ..web import dots as cloud
+    D = cloud.read(os.path.join(path, 'index.html'))
+    cloud.write(D, os.path.join(path, 'dots.usdc' if cloud.can_usdc() else 'dots.usda'))
+    return cloud.summary(D)

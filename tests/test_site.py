@@ -95,3 +95,30 @@ def test_a_site_is_rebuilt_without_its_scripts_and_matches(tmp_path, monkeypatch
         tools.export_site(dict(session=s.id, path=str(tmp_path / 'out')), lambda p: p)
     with pytest.raises(ValueError):
         tools.track_camera(dict(session=s.id))
+
+
+@pytest.mark.parametrize('spelling', ['http://127.0.0.1:{}', 'http://127.0.0.1:{}/', 'HTTP://LocalHost:{}', 'http://127.0.0.1:{}/#top'])
+def test_our_copy_is_shown_however_the_address_is_written(tmp_path, spelling):
+    """https://example.com and https://example.com/ are one page. With the first, the original used to be compared with itself."""
+    pytest.importorskip('playwright')
+    from motiontrack.web.recorder import record_page, replay_bundle
+    (tmp_path / 'www').mkdir()
+    (tmp_path / 'www' / 'index.html').write_text('<body>the original</body>', encoding='utf-8')
+    quiet = type('Q', (SimpleHTTPRequestHandler,), dict(log_message=lambda *a: None))
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), partial(quiet, directory=str(tmp_path / 'www')))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        record_page(spelling.format(srv.server_address[1]), str(tmp_path / 'a'), fps=30, frame_count=2, viewport=(300, 200), collect_hints=False, watch=True)
+    finally:
+        srv.shutdown()
+    (tmp_path / 'ours.html').write_text('<body>our copy</body>', encoding='utf-8')
+    replay_bundle(str(tmp_path / 'a'), str(tmp_path / 'b'), override=dict(kind='document', path=str(tmp_path / 'ours.html')), collect_hints=False, watch=True, inputs=[])
+    assert 'our copy' in (tmp_path / 'b' / 'still.html').read_text(encoding='utf-8')
+
+
+def test_no_score_when_almost_nothing_was_compared():
+    take = dict(checked=3.0, off_median=0.0, off_worst=0.0, worst_frame=0, astray=[], travelled=900, asked_scroll=900, names={}, groups=[], moves=[], clean=0)
+    v = site.verdict(take)
+    assert v['off_percent'] is None and v['worst_percent'] is None and 'no score' in v['check'][0]
+    v = site.verdict(dict(take, checked=80.0, off_median=.4))
+    assert v['off_percent'] == .4 and not any('no score' in c for c in v['check'])
