@@ -120,7 +120,7 @@
   if (stages.length) window.__motionkInfo = { frames: M.gl.canvases[0].drawn.length, dt: M.dt };
   window.__motionkSeek = seek; seek(0);
   const fonts = stages.length ? M.gl.canvases.flatMap(g => g.fonts || []) : [];
-  if (pics.length || fonts.length) window.__motionkReady = Promise.race([new Promise(r => setTimeout(r, 6000)), Promise.all(
+  if (pics.length || fonts.length) window.__motionkReady = Promise.race([window.__motionk && window.__motionk.wait ? window.__motionk.wait(6000) : new Promise(r => setTimeout(r, 6000)), Promise.all(
     [...pics.map(p => p.decode().catch(() => {})), ...fonts.map(f => document.fonts.load(f).catch(() => {}))])]).then(() => { stages.forEach(s => s.again()); seek(asked); });
   if (!window.__motionk && !M.hold) { let t0; const go = t => { t0 ??= t; seek(Math.min(t - t0, M.dt * (M.scroll.length - 1))); if (t - t0 < M.dt * M.scroll.length) requestAnimationFrame(go); }; Promise.resolve(window.__motionkReady).then(() => requestAnimationFrame(go)); }
 })(/*MOTION*/);

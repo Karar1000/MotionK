@@ -77,8 +77,64 @@
     }
   }
 
+  // The page's timers follow the same clock. In real time a picture takes far longer to make than it lasts, so a timer of
+  // 200 ms would go off after a frame or two, or in between a picture and our notes about it. Timers wait until the clock
+  // reaches them and then go off in order, each at its own moment. While the page loads, time stands still at 0: what
+  // asks for no delay still runs at once, the rest belongs to the recording.
+  const real = window.setTimeout.bind(window), unreal = window.clearTimeout.bind(window);
+  const turns = [], line = new MessageChannel(), timers = new Map(), MOST = 5000;
+  line.port1.onmessage = () => { const f = turns.shift(); if (f) f(); };
+  const turn = () => new Promise(f => { turns.push(f); line.port2.postMessage(0); });       // lets everything that waits run first
+  let started = false, next = 1e6, depth = 0;
+  let mine = true;                                     // a frame from another site is out of our reach: it keeps its own timers
+  try { mine = window === window.top || !!window.parent.__motionk; } catch (_) { mine = false; }
+
+  function fire(id) {
+    const t = timers.get(id); if (!t) return;
+    if (t.every === null) timers.delete(id); else { t.depth++; t.at += Math.max(t.every, t.depth > 4 ? 4 : 1); t.order = ++next; }
+    const was = depth; depth = t.depth;
+    try { typeof t.run === 'function' ? t.run.apply(window, t.args) : (0, eval)(String(t.run)); } catch (e) { window.reportError ? reportError(e) : console.error(e); }
+    depth = was;
+  }
+  function later(run, delay, args, repeat) {
+    let ms = Math.max(0, Math.trunc(Number(delay)) | 0);
+    const d = depth + 1, id = ++next;
+    if (d > 5 && started) ms = Math.max(ms, 4);        // as browsers do: a timer that keeps setting itself waits 4 ms
+    timers.set(id, { run, args, at: nowMs + ms, every: repeat ? ms : null, depth: d, order: id });
+    if (!started && ms <= 4 && !repeat) real(() => { if (!started) fire(id); }, ms);
+    return id;
+  }
+  const stop = id => { if (!timers.delete(Number(id))) unreal(id); };
+  if (mine) {
+    window.setTimeout = function setTimeout(f, ms, ...a) { return later(f, ms, a, false); };
+    window.setInterval = function setInterval(f, ms, ...a) { return later(f, ms, a, true); };
+    window.clearTimeout = function clearTimeout(id) { stop(id); };
+    window.clearInterval = function clearInterval(id) { stop(id); };
+    if (window.requestIdleCallback) {
+      const idle = window.requestIdleCallback.bind(window), un = window.cancelIdleCallback.bind(window);
+      window.requestIdleCallback = function requestIdleCallback(f, o) { return started ? later(f, 1, [{ didTimeout: false, timeRemaining: () => 10 }], false) : idle(f, o); };
+      window.cancelIdleCallback = function cancelIdleCallback(id) { if (!timers.delete(Number(id))) un(id); };
+    }
+  }
+  async function setTime(ms) {
+    ms = Number(ms); started = true;
+    const inside = [];
+    for (let i = 0; i < window.length; i++) try { const m = window[i].__motionk; if (m && m.setTime) inside.push(m.setTime(ms)); } catch (_) {}
+    for (let n = 0; n < MOST; n++) {                     // more than this in one frame: a page that never lets go, the rest waits
+      let id = 0, t = null;
+      for (const [k, v] of timers) if (v.at <= ms + 1e-6 && (!t || v.at < t.at || (v.at === t.at && v.order < t.order))) { id = k; t = v; }
+      if (!t) break;
+      nowMs = Math.max(nowMs, t.at);
+      fire(id);
+      await turn();
+    }
+    nowMs = ms;
+    await Promise.all(inside);
+  }
+
   window.__motionk = {
-    setTime(ms) { nowMs = Number(ms); },
+    setTime,
+    wait: ms => new Promise(r => real(r, ms)),           // real time, for our own use
     getTime() { return nowMs; },
     step,
     origPerfNow,
