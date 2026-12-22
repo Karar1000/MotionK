@@ -28,6 +28,13 @@ def _parts(n):
 def change(p, form, a, b):
     """'y 20 → 0 px' for a move from a to b, or '' when nothing visible changes."""
     if p.startswith('gl|'):                              # a value of a canvas's own drawing program
+        parts = form.split(', ')
+        if '(' in form or re.search('[a-z%]', form.replace('\0', '', 1)) and len(parts) != len(a):          # a colour, a font
+            fill = lambda v: re.sub('\0', lambda m, it=iter(v): _num(next(it)), form)
+            return f'{p[5:]} {fill(a)} → {fill(b)}' if fill(a) != fill(b) else ''
+        if any(q != '\0' for q in parts):                                                                   # x 10, y 20
+            d = [f"{q[:-1]}{_num(x)} → {_num(y)}" for q, x, y in zip(parts, a, b) if abs(x - y) > 1e-3]
+            return f"{p[5:]}: {', '.join(d)}" if d else ''
         d = [(x, y) for x, y in zip(a, b) if abs(x - y) > 1e-3]
         return f"{p[5:]} {', '.join(f'{_num(x)} → {_num(y)}' for x, y in d[:4])}" if d else ''
     p = p.split('|')[-1]
@@ -79,10 +86,11 @@ def groups(mv, names, dt):
     got = []
     for m in mv:
         ease = m['ease'] if isinstance(m['ease'], str) else m['ease'] and 'curve'
-        key = (m['p'], ease, re.sub(r'-?\d[\d.e-]*', '', m['what']))
+        inside = m['p'].startswith('gl|')                # many things in one canvas: they share its id
+        key = (re.sub(r' \d+$', '', m['p']) if inside else m['p'], ease, re.sub(r'-?\d[\d.e-]*', '', m['what']))
         ms = m['t1'] - m['t0']
         g = next((g for g in got if g['key'] == key and abs(g['ms'] - ms) < (1.5 * dt if ease else 6 * dt)
-                  and m['t0'] - g['starts'][-1] < 700 and m['id'] not in g['ids']), None)
+                  and m['t0'] - g['starts'][-1] < 700 and (inside or m['id'] not in g['ids'])), None)
         if g:
             g['ids'].append(m['id'])
             g['starts'].append(m['t0'])
