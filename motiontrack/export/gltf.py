@@ -3,8 +3,10 @@
 Handles:
   - `object3d` entities -> glTF nodes with `translation`, `rotation` ([x, y, z, w]), `scale`
   - `camera` entities   -> glTF perspective camera + node (OpenGL -Z forward, Y up)
+  - `focal_length` channels -> animated `yfov` through the extension KHR_animation_pointer, as plain glTF cannot
+    animate a lens. A viewer without it shows the first frame's lens throughout
   - Dense `samples` and fitted `curve` keys (sampled cleanly at the document's clock rate)
-  - Parent hierarchy (`parent` field on entities)
+  - Parent hierarchy (`parent` field on entities), including parents of other kinds such as `group`
 
 Zero external dependencies beyond numpy.
 """
@@ -19,6 +21,7 @@ import numpy as np
 
 from ..spec.curves import eval_keys
 from ..spec.io import arr
+from .camera import lens_mm, with_ancestors, zoom_mm
 
 
 def _sample_channel(ch, doc, default_t):
@@ -113,28 +116,37 @@ def to_gltf(doc, embed_buffer=True, bin_uri=None):
     node_idx = {}
     cameras = []
     children_map = {}
+    zooms = {ch.get('target'): ch for ch in doc.get('channels', ()) if ch.get('property') == 'focal_length'}
+    yfovs = {}                                                   # camera entity -> (camera index, times, yfov)
+    default_t = _default_times(doc)
 
-    for name, ent in entities.items():
-        if ent.get('kind') not in ('object3d', 'camera'):
-            continue
+    for name in with_ancestors(entities):
+        ent = entities[name]
         node = {'name': ent.get('name', name)}
         if ent.get('kind') == 'camera':
             lens = ent.get('lens') or {}
-            img_px = lens.get('image_px') or [1920, 1080]
-            w_px, h_px = float(img_px[0]), float(img_px[1])
-            fy = float(lens.get('fy', h_px))
-            yfov = 2.0 * math.atan(0.5 * h_px / max(fy, 1e-6))
+            focal, width, height, w_px, h_px = lens_mm(lens)
             cam_idx = len(cameras)
-            cameras.append({
+            if name in zooms:
+                t, v = _sample_channel(zooms[name], doc, default_t)
+                if t is not None and len(t):
+                    zoom = zoom_mm(zooms[name], v, lens)
+                    focal = zoom[0]
+                    if len(t) > 1:
+                        yfovs[name] = cam_idx, t, 2.0 * np.arctan(0.5 * height / zoom)
+            cam = {
                 'name': ent.get('name', name),
                 'type': 'perspective',
                 'perspective': {
                     'aspectRatio': w_px / max(h_px, 1e-6),
-                    'yfov': yfov,
+                    'yfov': 2.0 * math.atan(0.5 * height / focal),
                     'znear': float(lens.get('near', 0.01)),
                     'zfar': float(lens.get('far', 1000.0)),
                 },
-            })
+            }
+            if name in yfovs:                                    # glTF stores angles only; millimetres need the sensor
+                cam['extras'] = {'sensor_mm': [width, height]}
+            cameras.append(cam)
             node['camera'] = cam_idx
         node_idx[name] = len(nodes)
         nodes.append(node)
@@ -154,10 +166,16 @@ def to_gltf(doc, embed_buffer=True, bin_uri=None):
 
     # Build animation channels & binary buffer
     buf = _BufferBuilder()
-    default_t = _default_times(doc)
     samplers = []
     anim_channels = []
     time_acc_cache = {}
+
+    def add_sampler(t, v, out_type):
+        t_key = t.tobytes()
+        if t_key not in time_acc_cache:
+            time_acc_cache[t_key] = buf.add(t, 'SCALAR')
+        samplers.append({'input': time_acc_cache[t_key], 'output': buf.add(v, out_type), 'interpolation': 'LINEAR'})
+        return len(samplers) - 1
 
     for ch in doc.get('channels', ()):
         target = ch.get('target')
@@ -186,24 +204,16 @@ def to_gltf(doc, embed_buffer=True, bin_uri=None):
             norms = np.linalg.norm(v, axis=1, keepdims=True)
             v = np.where(norms > 1e-12, v / np.maximum(norms, 1e-12), np.array([0, 0, 0, 1], np.float32))
 
-        t_key = t.tobytes()
-        if t_key in time_acc_cache:
-            in_acc = time_acc_cache[t_key]
-        else:
-            in_acc = buf.add(t, 'SCALAR')
-            time_acc_cache[t_key] = in_acc
-
-        out_type = 'VEC4' if prop == 'rotation' else 'VEC3'
-        out_acc = buf.add(v, out_type)
-        samp_idx = len(samplers)
-        samplers.append({
-            'input': in_acc,
-            'output': out_acc,
-            'interpolation': 'LINEAR',
-        })
         anim_channels.append({
-            'sampler': samp_idx,
+            'sampler': add_sampler(t, v, 'VEC4' if prop == 'rotation' else 'VEC3'),
             'target': {'node': node_idx[target], 'path': prop},
+        })
+
+    for cam_idx, t, yfov in yfovs.values():
+        anim_channels.append({
+            'sampler': add_sampler(t, yfov, 'SCALAR'),
+            'target': {'path': 'pointer', 'extensions': {
+                'KHR_animation_pointer': {'pointer': f'/cameras/{cam_idx}/perspective/yfov'}}},
         })
 
     gltf = {
@@ -217,6 +227,8 @@ def to_gltf(doc, embed_buffer=True, bin_uri=None):
     }
     if cameras:
         gltf['cameras'] = cameras
+    if yfovs:
+        gltf['extensionsUsed'] = ['KHR_animation_pointer']
     if anim_channels:
         gltf['animations'] = [{
             'name': 'MotionK',
