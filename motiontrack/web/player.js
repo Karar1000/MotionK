@@ -39,11 +39,13 @@
   sheet.textContent = M.ch.filter(c => c.p[0] === ':').map(c => `[data-mk="${c.id}"]${c.p.split('|')[0]}{${c.p.split('|')[1]}:var(${name(c.p)})!important}`).join('\n');
   document.head.append(sheet);
   M.pins.forEach(p => put(...p));
+  const own = {};                                    // how an element is laid out when it is there: hiding it must not forget that
+  M.ch.forEach(c => { const s = c.p === '#here' && el[c.id] && el[c.id].style; if (s) own[c.id] = [s.getPropertyValue('display'), s.getPropertyPriority('display')]; });
   const here = M.ch.filter(c => c.p === '#here'), rest = M.ch.filter(c => c.p !== '#here');
   // A canvas gets the commands the page gave it, frame by frame, with the numbers that moved read from curves.
   const data = [], bytes = i => data[i] || (data[i] = (([type, s]) => {
     const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); return type === 'ArrayBuffer' ? b.buffer : new window[type](b.buffer); })(M.gl.blobs[i]));
-  const pics = M.gl ? (M.gl.urls || []).map(u => Object.assign(new Image(), { src: u })) : [], cut = {};
+  const pics = M.gl ? (M.gl.urls || []).map((u, i) => Object.assign(new Image(), (M.gl.tex || []).includes(i) && u[0] === 'h' ? { crossOrigin: 'anonymous' } : {}, { src: u })) : [], cut = {};
   const picture = ([b, w, h]) => {            // pixels that were copied, as something that can be drawn
     if (cut[b]) return cut[b];
     const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -81,8 +83,8 @@
       if (on && name === 'size') { [objs[on].canvas.width, objs[on].canvas.height] = args; return; }
       if (name === 'size') { [el[g.id].width, el[g.id].height] = args; return; }
       const host = on ? objs[on] : gl; if (!host || !host[name]) return;
-      const a = (args || []).flatMap(v => v === null || typeof v !== 'object' ? [v] : 'o' in v ? [objs[v.o] || null] : 'b' in v ? [bytes(v.b)] : 'v' in v ? [v.t ? new window[v.t](v.v) : v.v] :
-        'k' in v ? (w => [w !== null && typeof w === 'object' ? 'b' in w ? bytes(w.b) : w.t ? new window[w.t](w.v) : w.v : w])(v.k[j]) : /v$/.test(name) ? [new Float32Array(at(g.ch[v.c], t, 1))] : at(g.ch[v.c], t, 1));
+      const a = (args || []).flatMap(v => v === null || typeof v !== 'object' ? [v] : 'o' in v ? [objs[v.o] || null] : 'b' in v ? [bytes(v.b)] : 'u' in v ? [pics[v.u]] : 'v' in v ? [v.t ? new window[v.t](v.v) : v.v] :
+        'k' in v ? (w => [w !== null && typeof w === 'object' ? 'b' in w ? bytes(w.b) : 'u' in w ? pics[w.u] : w.t ? new window[w.t](w.v) : w.v : w])(v.k[j]) : /v$/.test(name) ? [new Float32Array(at(g.ch[v.c], t, 1))] : at(g.ch[v.c], t, 1));
       if (name === 'bindFramebuffer' && (a[0] === 0x8D40 || a[0] === 0x8CA9)) fb = a[1];
       if (!show && !fb && /^(draw(Arrays|Elements|Range)|clear$)/.test(name)) return;
       const r = host[name](...a); if (back) objs[back] = r;
@@ -113,7 +115,7 @@
     asked = t;
     for (const s of stages) s(t);
     for (const c of rest) put(c.id, c.p, at(c, t));
-    for (const c of here) if (at(c, t) === '0') put(c.id, 'display', 'none'); else if (!rest.some(r => r.id === c.id && r.p === 'display')) { const e = el[c.id]; e && e.style.setProperty('display', M.show[c.id] || ''); }
+    for (const c of here) if (at(c, t) === '0') put(c.id, 'display', 'none'); else if (!rest.some(r => r.id === c.id && r.p === 'display')) { const e = el[c.id]; e && e.style.setProperty('display', ...own[c.id]); }
     const k = Math.min(M.scroll.length - 1, Math.max(0, t / M.dt)), i = Math.floor(k), j = Math.min(M.scroll.length - 1, i + 1), f = k - i;
     scrollTo(0, M.scroll[i] + (M.scroll[j] - M.scroll[i]) * f);
   }

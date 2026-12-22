@@ -2,8 +2,8 @@
 // page's scripts. Runs before them. What is kept: every command, by canvas, cut into recorded frames by read().
 (function () {
   if (window.__motionkGL) return;
-  const LIMIT = { ops: 600000, all: 1500000, bytes: 48e6 }, logs = [], blobs = [], known = new Map(), urls = [], names = {}, ids = new WeakMap(), of = new WeakMap();
-  let ops = 0, bytes = 0, n = 0;
+  const LIMIT = { ops: 600000, all: 1500000, bytes: 48e6, film: 40e6 }, logs = [], tex = new Set(), blobs = [], known = new Map(), urls = [], names = {}, ids = new WeakMap(), of = new WeakMap();
+  let ops = 0, bytes = 0, film = 0, n = 0;
   const id = o => { if (!ids.has(o)) ids.set(o, ++n); return ids.get(o); };
   const DRAW = /^(draw(Arrays|Elements|Range|Image)|clear$|clearRect$|fill(Rect|Text)?$|stroke(Rect|Text)?$|putImageData$)/;
   // every command goes in a log: `now` is the frame being recorded, `list` the canvas's whole story (for others that draw from it)
@@ -20,6 +20,30 @@
     let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
     blobs.push([type, btoa(s)]); known.set(key, blobs.length - 1);
     return blobs.length - 1;
+  }
+
+  // A picture or video given to WebGL as it is. A picture: its address, and replica.py puts the file itself in our copy
+  // (as plain numbers it is fifty times the size). A video: each frame it showed. Once there are too many it stands still.
+  // A video runs on while we look at it, so the page is given the very frame we kept (frame).
+  const shots = new WeakMap();
+  function texture(v, log) {
+    if (v instanceof HTMLImageElement) {
+      if (!v.complete || !v.naturalWidth) return null;             // not loaded: the browser draws nothing either
+      const u = v.currentSrc || v.src; if (!/^(https?|data):/.test(u)) return undefined;
+      let i = urls.indexOf(u); if (i < 0) i = urls.push(u) - 1; tex.add(i); return { pic: { u: i } };
+    }
+    if (!(v instanceof HTMLVideoElement)) return undefined;
+    if (v.readyState < 2 || !v.videoWidth) return null;
+    const last = shots.get(v), key = window.__motionkGL.n;             // not by its currentTime: that can stand still while the picture moves on
+    if (last && last.key === key) return last;
+    if (film > LIMIT.film && last) { log.note = 'a video in it stands still from the moment we had kept enough of it'; return { pic: last.pic }; }
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    get.call(c, '2d').drawImage(v, 0, 0);
+    const s = document.createElement('canvas'); s.width = s.height = 16;
+    const x = get.call(s, '2d'); x.drawImage(c, 0, 0, 16, 16);
+    const clear = x.getImageData(0, 0, 16, 16).data.some((a, i) => i % 4 === 3 && a < 250);
+    const u = c.toDataURL(clear ? 'image/webp' : 'image/jpeg', .85), same = last && urls[last.pic.u] === u, got = { key, pic: same ? last.pic : { u: urls.push(u) - 1 }, frame: c };
+    if (!same) film += u.length; shots.set(v, got); return got;
   }
 
   function pixels(src, format) {                // a picture used as a texture, as plain numbers
@@ -47,12 +71,15 @@
             if (canvas.width !== log.w || canvas.height !== log.h) put(log, 'size', null, 0, [log.w = canvas.width, log.h = canvas.height]);
             const last = a[a.length - 1];
             if (/^tex(Sub)?Image[23]D$/.test(k) && last && typeof last === 'object' && !ArrayBuffer.isView(last)) {
-              if (last instanceof HTMLVideoElement) throw new Error('a video used as a texture');
+              const whole = texture(last, log);
+              if (whole !== undefined) { if (whole) { args = [...a.slice(0, -1), whole.pic]; if (whole.frame) a = [...a.slice(0, -1), whole.frame]; } }
+              else {
               if (a[a.length - 2] !== 0x1401 || k.endsWith('3D')) throw new Error('a texture type we do not copy');
               const [w, h, data] = pixels(last, a[a.length - 3]);
               const sub = k === 'texSubImage2D', wide = a.length > (sub ? 7 : 6);
               args = sub ? [...a.slice(0, 4), wide ? a[4] : w, wide ? a[5] : h, a[a.length - 3], a[a.length - 2], data] : [...a.slice(0, 3), wide ? a[3] : w, wide ? a[4] : h, 0, a[a.length - 3], a[a.length - 2], data];
               if (wide && (args[sub ? 4 : 3] !== w || args[sub ? 5 : 4] !== h)) throw new Error('part of a picture used as a texture');
+              }
             } else args = a.map(note);
           } catch (e) { log.gave = e.message; }
           const r = f.apply(host, a);
@@ -68,7 +95,7 @@
             }
             const back = r && typeof r === 'object' ? id(r) : null;
             if (k === 'getUniformLocation' && back) names[back] = a[1];
-            if (k !== 'getUniformLocation' || back) put(log, name, back, on, args);
+            if (args && (k !== 'getUniformLocation' || back)) put(log, name, back, on, args);
             if (k === 'getExtension' && r && !r.__motionk) { try { Object.defineProperty(r, '__motionk', { value: 1 }); wrap(r, back); } catch (_) {} }
           } catch (e) { log.gave = e.message; }
           return r;
@@ -222,8 +249,8 @@
     n: 0,
     has: el => logs.some(l => l.canvas === el && !l.gave && drew(l)),
     all(ids) {                                 // a canvas made late missed the first frames: its list is filled up at the front
-      return { blobs, urls, canvases: logs.filter(l => ids.get(l.canvas) !== undefined && drew(l)).map(l => ({
-        id: ids.get(l.canvas), kind: l.kind, attrs: l.attrs, size: l.first, gave: l.gave, names, self: l.self, rest: l.rest, late: window.__motionkGL.n - l.frames.length, frames: l.gave ? [] : l.frames })) };
+      return { blobs, urls, tex: [...tex], canvases: logs.filter(l => ids.get(l.canvas) !== undefined && drew(l)).map(l => ({
+        id: ids.get(l.canvas), kind: l.kind, attrs: l.attrs, size: l.first, gave: l.gave, note: l.note, names, self: l.self, rest: l.rest, late: window.__motionkGL.n - l.frames.length, frames: l.gave ? [] : l.frames })) };
     },
   };
 })();

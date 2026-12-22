@@ -1,9 +1,11 @@
 """A WebGL canvas moved again without the page's scripts: the page here is ours, so we know what should come out."""
 import json
+import shutil
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import cv2
 import numpy as np
 import pytest
 
@@ -28,10 +30,12 @@ if(s>1){g.uniform4f(tint,0,1,0,1);g.uniform1f(turn,-s);g.drawArrays(g.POINTS,0,2
 start(c,false);setTimeout(()=>0);requestAnimationFrame(()=>start(d,true));</script></body></html>'''
 
 
-def _record(tmp_path, page, seconds):
+def _record(tmp_path, page, seconds, files=None):
     pytest.importorskip('playwright')
     (tmp_path / 'www').mkdir()
     (tmp_path / 'www' / 'index.html').write_text(page, encoding='utf-8')
+    for name, data in (files or {}).items():
+        (tmp_path / 'www' / name).write_bytes(data)
     quiet = type('Q', (SimpleHTTPRequestHandler,), dict(log_message=lambda *a: None))
     srv = ThreadingHTTPServer(('127.0.0.1', 0), partial(quiet, directory=str(tmp_path / 'www')))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -63,6 +67,64 @@ def test_what_cannot_be_copied_is_said_and_not_scored(tmp_path):
     r = _record(tmp_path, odd, 0.8)
     assert len(r['uncopied']) == 2 and 'texture' in r['uncopied'][0][1]
     assert not r['canvas'] and r['checked'] < 90
+
+
+# two pictures that take turns on the left, a video on the right, each as a texture that is given again in every frame
+PICTURES = '''<!doctype html><html><body style="margin:0;background:#000;height:1600px"><canvas id=c width=400 height=300 style="display:block"></canvas><script>
+const g=c.getContext('webgl'),p=g.createProgram(),sh=(t,s)=>{const o=g.createShader(t);g.shaderSource(o,s);g.compileShader(o);g.attachShader(p,o)};
+sh(g.VERTEX_SHADER,'attribute vec2 a;uniform vec2 uAt;varying vec2 v;void main(){v=a;gl_Position=vec4(a*vec2(.8,1.6)+uAt,0.,1.);}');
+sh(g.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;varying vec2 v;void main(){gl_FragColor=texture2D(t,v);}');g.linkProgram(p);g.useProgram(p);
+g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+g.bindTexture(g.TEXTURE_2D,g.createTexture());for(const k of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T])g.texParameteri(g.TEXTURE_2D,k,g.CLAMP_TO_EDGE);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,true);
+const at=g.getUniformLocation(p,'uAt'),pics=['a.png','b.png'].map(s=>Object.assign(new Image(),{src:s})),film=Object.assign(document.createElement('video'),{muted:true,loop:true,src:'v.webm'});film.play();
+const put=(x,s)=>{g.uniform2f(at,x,-.8);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,s);g.drawArrays(g.TRIANGLE_STRIP,0,4)};
+(function draw(){const s=performance.now()/1000;requestAnimationFrame(draw);g.clear(g.COLOR_BUFFER_BIT);put(-.9,pics[Math.floor(s*5)%2]);if(film.readyState>1)put(.1,film)})()</script></body></html>'''
+
+
+def _picture(seed, w=160, h=120):
+    r = np.random.default_rng(seed)
+    return cv2.resize(r.integers(0, 256, (6, 8, 3), np.uint8), (w, h), interpolation=cv2.INTER_CUBIC)
+
+
+def _film(path, n=20):
+    v = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'VP80'), 10, (160, 120))
+    if not v.isOpened():
+        pytest.skip('this OpenCV cannot write a .webm')
+    for k in range(n):
+        v.write(np.roll(_picture(9), 8 * k, 1))
+    v.release()
+    return path.read_bytes()
+
+
+def test_pictures_and_a_video_inside_a_scene(tmp_path):
+    files = {k: cv2.imencode('.png', _picture(s))[1].tobytes() for k, s in (('a.png', 1), ('b.png', 2))}
+    r = _record(tmp_path, PICTURES, 1.2, dict(files, **{'v.webm': _film(tmp_path / 'v.webm')}))
+    assert not r['uncopied'] and r['canvas'][0]['off_worst'] < 1.5, r
+    M = json.loads((tmp_path / 'out' / 'motion.json').read_text(encoding='utf-8'))
+    kept = M['gl']['urls']
+    assert sum(u.startswith('data:image/png') for u in kept) == 2                  # the files themselves, not their address
+    assert sum(u.startswith('data:image/jpeg') for u in kept) > 1                  # frames of the video
+    assert sum(len(b[1]) for b in M['gl']['blobs']) < 5000 and len(M['gl']['canvases'][0]['segs']) <= 3
+    a = cv2.imread(str(tmp_path / 'out' / 'ours' / 'frames' / '000020.png'))[40:200, 25:375]
+    assert a[:, :155].std() > 20 and a[:, 180:].std() > 20                         # really drawn, on both sides
+
+
+def test_words_that_appear_later_stay_on_one_line(tmp_path):
+    page = '''<!doctype html><body style="margin:0;font:20px sans-serif"><h1 id=h style="width:600px"></h1><script>
+const step=()=>{if(performance.now()<300)return requestAnimationFrame(step);h.innerHTML='Four words side by'.split(' ').map(w=>`<div style="display:inline-block;margin-right:9px">${w}</div>`).join('')};step()</script></body>'''
+    r = _record(tmp_path, page, .8)
+    assert r['off_worst'] < .05 and not r['astray'], (r['off'], r['astray'])
+
+
+def test_a_video_stands_still_when_there_is_too_much_of_it(tmp_path, monkeypatch):
+    from motiontrack.web import recorder
+    js = tmp_path / 'js'
+    shutil.copytree(recorder.HERE, js, ignore=shutil.ignore_patterns('*.py', '__pycache__'))
+    w = js / 'glwatch.js'
+    w.write_text(w.read_text(encoding='utf-8').replace('film: 40e6', 'film: 1'), encoding='utf-8')
+    monkeypatch.setattr(recorder, 'HERE', str(js))
+    r = _record(tmp_path, PICTURES, .8, {'a.png': b'', 'b.png': b'', 'v.webm': _film(tmp_path / 'v.webm')})
+    assert not r['uncopied'] and 'stands still' in r['canvas'][0]['note']
 
 
 def test_frames_with_the_same_commands_become_one_list():

@@ -1,6 +1,7 @@
 """Motion inside a WebGL canvas. `glwatch.js` writes down every command the page gave the graphics card; here the frames
 that give the same commands become one list, and the numbers that change between them become curves, like the curves
 of any other element. player.js gives the commands again, with those curves and without the page's scripts."""
+import base64
 import json
 import re
 from pathlib import Path
@@ -16,7 +17,7 @@ number = lambda a: isinstance(a, (int, float)) and not isinstance(a, bool)
 def _shape(op):
     """The command without its numbers and data: frames with equal shapes give the same commands."""
     name, back, on, args = op
-    f = lambda a: '#' if number(a) else ('v', a.get('t'), len(a['v'])) if isinstance(a, dict) and 'v' in a else 'b' if isinstance(a, dict) and 'b' in a else json.dumps(a)
+    f = lambda a: '#' if number(a) else ('v', a.get('t'), len(a['v'])) if isinstance(a, dict) and 'v' in a else next(iter(a)) if isinstance(a, dict) and ('b' in a or 'u' in a) else json.dumps(a)
     return name, back, on, tuple(f(a) for a in (args or []))
 
 
@@ -116,7 +117,21 @@ def fit_canvas(c, total, dt):
         segs.append(dict(at=a + 1, n=n, ops=ops))
     points = max([op[3][2] for f in frames for op in f if op[0] == 'drawArrays' and op[3][0] == 0] or [0])
     return dict(id=c['id'], kind=c['kind'], attrs=c['attrs'], size=c['size'], setup=frames[0], segs=segs, ch=ch,
-                drawn=[int(v) for v in _draws(frames)], points=points, keeps=_keeps(c, frames))
+                drawn=[int(v) for v in _draws(frames)], points=points, keeps=_keeps(c, frames), note=c.get('note'))
+
+
+def _embed(bundle, G):
+    """The pictures a WebGL canvas uses, as they came over the network. From another place (a file on disk, say) a page
+    may not use them as textures by address."""
+    want = {G['urls'][i].split('#')[0]: i for i in G.get('tex', []) if G['urls'][i].startswith('http')}
+    har = Path(bundle, 'capture.har')
+    if not want or not har.is_file():
+        return
+    for e in json.loads(har.read_text(encoding='utf-8'))['log']['entries']:
+        c, i = e['response'].get('content') or {}, want.get(e['request']['url'].split('#')[0])
+        if i is not None and e['response']['status'] == 200 and c.get('text'):
+            text = c['text'] if c.get('encoding') == 'base64' else base64.b64encode(c['text'].encode()).decode()
+            G['urls'][i] = f"data:{(c.get('mimeType') or 'image/png').split(';')[0]};base64,{text}"
 
 
 def fit(bundle, total, dt):
@@ -125,6 +140,7 @@ def fit(bundle, total, dt):
     if not path.is_file():
         return None, []
     G = json.loads(path.read_text(encoding='utf-8'))
+    _embed(bundle, G)
     flat = sum(c['kind'] == '2d' and not c['gave'] for c in G['canvases'])
     good = [drawmotion.fit_canvas(c, total, dt, max(8, 80 // flat)) if c['kind'] == '2d' else fit_canvas(c, total, dt) for c in G['canvases'] if not c['gave']]
-    return (dict(blobs=G['blobs'], urls=G.get('urls', []), canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]
+    return (dict(blobs=G['blobs'], urls=G.get('urls', []), tex=G.get('tex', []), canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]
