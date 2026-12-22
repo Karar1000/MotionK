@@ -97,3 +97,29 @@ def test_a_line_that_becomes_another_line_does_not_fly_there():
     rows = [[10 + 2 * k, 50] for k in range(6)] + [[300 + 2 * k, 80] for k in range(6)]
     assert drawmotion._cuts(rows) == [5]
     assert drawmotion._cuts([[100 * (1 - .7 ** k), 0] for k in range(12)]) == []
+
+
+# things that are easy to get wrong: each draws its own block, so a mistake cannot hide
+ODD = HEAD + '<canvas id=c width=400 height=300></canvas><script>' + EASE + '''
+const P=CanvasRenderingContext2D.prototype,own=P.fillRect;P.pill=function(a,b,w,h){this.beginPath();this.rect(a,b,w,h);this.arc(a+w,b+h/2,h/2,0,7);this.fill('evenodd')};   // a page's own command
+P.fillRect=function(a,b,w,h){own.call(this,a,b,w+4,h)};                                                                  // and one it replaced
+const x=c.getContext('2d'),mk=()=>{const e=document.createElement('canvas');e.width=e.height=60;return e.getContext('2d')},A=mk(),B=mk(),late=new Image();
+B.globalAlpha=.3;B.fillStyle='#f00';
+(function draw(){const s=at();requestAnimationFrame(draw);x.clearRect(0,0,400,300);x.fillStyle='#000';x.font='20px sans-serif';
+x.fillText('words',10,30,undefined);                                                        // a width that is not given is not 0
+x.beginPath();x.moveTo(10,60);x.lineTo(60,60+20*s);x.lineTo(NaN,0);x.lineTo(110,60);x.lineWidth=NaN;x.stroke();             // a gap in a chart
+if(s>.2&&!late.src)late.src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='teal'/%3E%3C/svg%3E";x.drawImage(late,150,20);
+if(s<.35)B.fillRect(0,0,30,30);A.clearRect(0,0,60,60);A.drawImage(B.canvas,10,10);x.drawImage(A.canvas,220,20);x.drawImage(B.canvas,300,20);  // one helper, used by two
+x.fillStyle='#06c';x.pill(20+60*s,150,80,40);x.fillRect(20,230,60+60*s,20)})()</script></body></html>'''
+
+
+def test_what_a_page_leaves_out_or_changes(tmp_path):
+    r = _record(tmp_path, ODD, 1.0)
+    assert not r['uncopied'], r['uncopied']
+    assert r['canvas'][0]['off_worst'] < .5, r['canvas'][0]['off']
+
+
+def test_things_in_one_canvas_are_listed_once():
+    mv = [dict(id=3, p=f'gl|--box {k}', t0=0, t1=1000, ease='power3.out', what=f'box{" %d" % k if k > 1 else ""}: y {k} → 9') for k in range(1, 6)]
+    g, = site.groups(mv, {3: ['canvas', '', '', -1]}, 1000 / 30)
+    assert g['ids'] == [3] and g['n'] == 1 and len(g['names']) == 1 and g['what'].startswith('5 alike, the first: box: y 1')

@@ -70,7 +70,7 @@ def moves(M):
         for m in run:
             what = change(c['p'], c['f'], m.pop('a'), m.pop('b'))
             if what or m['t1'] - m['t0'] > 3 * M['dt']:
-                out.append(dict(m, t0=round(m['t0']), t1=round(m['t1']), what=what or f"{c['p']} there and back"))
+                out.append(dict(m, t0=round(m['t0']), t1=round(m['t1']), what=what or f"{c['p'].split('|--')[-1]} there and back"))
     return sorted(out, key=lambda m: (m['t0'], m['id']))
 
 
@@ -87,7 +87,7 @@ def groups(mv, names, dt):
     for m in mv:
         ease = m['ease'] if isinstance(m['ease'], str) else m['ease'] and 'curve'
         inside = m['p'].startswith('gl|')                # many things in one canvas: they share its id
-        key = (re.sub(r' \d+$', '', m['p']) if inside else m['p'], ease, re.sub(r'-?\d[\d.e-]*', '', m['what']))
+        key = (re.sub(r' \d+$', '', m['p']) if inside else m['p'], ease, re.sub(r'-?\d[\d.e-]*', '', re.sub(r'^([a-z ]+?) \d+:', r'\1:', m['what']) if inside else m['what']))
         ms = m['t1'] - m['t0']
         g = next((g for g in got if g['key'] == key and abs(g['ms'] - ms) < (1.5 * dt if ease else 6 * dt)
                   and m['t0'] - g['starts'][-1] < 700 and (inside or m['id'] not in g['ids'])), None)
@@ -98,8 +98,10 @@ def groups(mv, names, dt):
             got.append(dict(key=key, ids=[m['id']], starts=[m['t0']], ms=ms, ease=m['ease'], what=m['what']))
     out = []
     for g in got:
-        d = np.diff(g['starts'])
-        out.append(dict(ids=g['ids'], names=[name(names, i) for i in g['ids'][:4]], n=len(g['ids']), at=g['starts'][0], ms=g['ms'],
+        d, ids = np.diff(g['starts']), list(dict.fromkeys(g['ids']))
+        if len(ids) < len(g['ids']):                      # many things in the same canvas
+            g['what'] = f"{len(g['ids'])} alike, the first: {g['what']}"
+        out.append(dict(ids=ids, names=[name(names, i) for i in ids[:4]], n=len(ids), at=g['starts'][0], last=g['starts'][-1], ms=g['ms'],
                         ease=g['ease'], every=int(np.median(d)) if len(d) else 0, what=g['what']))
     return out
 

@@ -54,14 +54,14 @@
     let gl, objs, fb, now = -1;
     const flat = g.kind === '2d', is2d = o => flat && !(o instanceof WebGLRenderingContext || o instanceof WebGL2RenderingContext || (o && o.__gl));
     // 2D: a drawing command, a setting (=fillStyle), or the making of a helper (another canvas, a path)
-    const paint = ([name, back, on, args, cut], t, j, show, part) => {
-      if (cut && part && cut.includes(j)) { t -= part * M.dt; part = 0; }     // it jumps to the next frame's place, it does not move there
+    const paint = ([name, back, on, args, cut], t, j, show, part, free) => {
+      if (cut && part && cut.includes(j)) { t -= part * M.dt; part = 0; free = t; }     // it jumps to the next frame's place, it does not move there
       if (name === 'size') { const c = on ? objs[on].canvas : el[g.id]; [c.width, c.height] = 'k' in Object(args[0]) || 'k' in Object(args[1]) ? args.map(v => v && v.k ? v.k[j] : v) : args; return; }
       if (name === 'canvas') { const c = document.createElement('canvas'); [c.width, c.height] = args.slice(2); objs[back] = c.getContext(args[0], args[1]); return; }
       if (!on && !show && /^(drawImage|clearRect|fill(Rect|Text)?|stroke(Rect|Text)?|putImageData)$/.test(name)) return;
       const one = v => {
         if (v === null || typeof v !== 'object') return v;
-        if ('c' in v) return 'i' in v ? read(g.ch[v.c], t, 1)[v.i] : read(g.ch[v.c], t);
+        if ('c' in v) { const c = g.ch[v.c], u = c.kind === 'eased' ? free : t; return 'i' in v ? read(c, u, 1)[v.i] : read(c, u); }
         if ('k' in v) return v.l && part && j + 1 < v.k.length ? v.k[j] + (v.k[j + 1] - v.k[j]) * part : one(v.k[j]);
         if ('o' in v) return objs[v.o]; if ('s' in v) return objs[v.s].canvas; if ('u' in v) return pics[v.u]; if ('p' in v) return picture(v.p);
         if ('d' in v) return new ImageData(new Uint8ClampedArray(bytes(v.d[0]).buffer), v.d[1], v.d[2]);
@@ -75,9 +75,9 @@
       try { const r = host[name](...a); if (back) objs[back] = r; } catch (_) {}      // a picture that did not load
     };
     const F = g.drawn.length, seg = k => g.segs.findLast(s => s.at <= k);
-    const give = (op, t, j, show, part) => {
+    const give = (op, t, j, show, part, free = t) => {
       const [name, back, on, args] = op;
-      if (name === 'canvas' || name === 'Path2D' || (on ? is2d(objs[on]) : flat)) return paint(op, t, j, show, part);
+      if (name === 'canvas' || name === 'Path2D' || (on ? is2d(objs[on]) : flat)) return paint(op, t, j, show, part, free);
       if (on && name === 'size') { [objs[on].canvas.width, objs[on].canvas.height] = args; return; }
       if (name === 'size') { [el[g.id].width, el[g.id].height] = args; return; }
       const host = on ? objs[on] : gl; if (!host || !host[name]) return;
@@ -92,8 +92,8 @@
       [el[g.id].width, el[g.id].height] = g.size; objs = {}; fb = null;
       gl = el[g.id].getContext(g.kind, g.attrs); if (flat) objs[g.self] = gl; if (gl) g.setup.forEach(op => give(op, 0, 0, true)); now = 0;
     };
-    // in 2D what is drawn first in this frame may be something else in the next: nothing is moved between two unlike frames
-    const run = (k, t, show) => { const s = seg(k), j = k - s.at; if (flat) t = Math.min(t, (s.at + s.n - 1) * M.dt); s.ops.forEach(op => give(op, t, j, show, t / M.dt - k)); };
+    // in 2D what is drawn first in this frame may be something else in the next: between two unlike frames only what follows a known easing moves on
+    const run = (k, t, show) => { const s = seg(k), j = k - s.at, free = t; if (flat) t = Math.min(t, (s.at + s.n - 1) * M.dt); s.ops.forEach(op => give(op, t, j, show, t / M.dt - k, free)); };
     const keeps = s => g.keeps || (s && s.keeps);
     const go = t => {
       const k = Math.min(F - 1, Math.max(0, Math.floor(t / M.dt + 1e-6)));

@@ -15,7 +15,7 @@ LABELS = dict(arc='x,y,radius,from,to', ellipse='x,y,width,height,turn,from,to',
               fillRect='x,y,width,height', strokeRect='x,y,width,height', clearRect='x,y,width,height', moveTo='x,y', lineTo='x,y',
               translate='x,y', scale='x,y', rotate='turn', fillText='text,x,y,max', strokeText='text,x,y,max',
               quadraticCurveTo='bend x,bend y,x,y', bezierCurveTo='out x,out y,in x,in y,x,y')
-NAMES = dict(arc='circle', fillRect='box', strokeRect='box outline', clearRect='wiped area', fillText='text', strokeText='text outline', drawImage='picture',
+NAMES = dict(arc='circle', rect='box', roundRect='box', fillRect='box', strokeRect='box outline', clearRect='wiped area', fillText='text', strokeText='text outline', drawImage='picture',
              lineTo='line point', moveTo='line start', quadraticCurveTo='curve point', bezierCurveTo='curve point')
 EXACT = {'size', 'canvas', 'putImageData', 'whole'}
 number = lambda a: type(a) in (int, float)

@@ -81,14 +81,21 @@
 
   // ---- 2D: the same, but a canvas also draws with other things: pictures, paths, and canvases that are never shown
   const story = new WeakMap(), P = window.Path2D;                  // a path's commands, for every canvas that uses it
+  // The browser ignores a command with a number that is none (a gap in a chart), and a value that is not given at the end
+  // is not 0. What we write down is what it did: the arguments that count, or null.
+  const given = (k, a) => {
+    a = [...a]; while (a.length && a[a.length - 1] === undefined) a.pop();
+    return a.some((v, i) => typeof v === 'number' ? !isFinite(v) && !(i === 0 && /Text$/.test(k)) : v === undefined) ? null : a;
+  };
   const plain = v => v === null || typeof v !== 'object' ? v === undefined ? null : v : v instanceof P ? { o: id(v) } : ArrayBuffer.isView(v) || Array.isArray(v) ? { v: [...v] } : 'a' in v && 'f' in v ? { m: [v.a, v.b, v.c, v.d, v.e, v.f] } : null;
+  const step = (k, made, on, a) => { const o = [k, made, on, a.map(plain)]; if (a[0] instanceof P) { o.path = a[0]; o.end = story.has(a[0]) ? story.get(a[0]).length : 0; } return o; };
   if (P) {
     window.Path2D = class Path2D extends P {
-      constructor(...a) { super(...a); story.set(this, [['Path2D', id(this), 0, a.map(plain), a[0]]]); }
+      constructor(...a) { super(...a); story.set(this, [step('Path2D', id(this), 0, a)]); }
     };
     for (const k of Object.getOwnPropertyNames(P.prototype)) {
       const f = P.prototype[k]; if (typeof f !== 'function' || k === 'constructor') continue;
-      P.prototype[k] = function (...a) { const s = story.get(this); if (s) s.push([k, null, id(this), a.map(plain), a[0]]); return f.apply(this, a); };
+      P.prototype[k] = function (...a) { const s = story.get(this); const b = s && given(k, a); if (b) s.push(step(k, null, id(this), b)); return f.apply(this, a); };
     }
   }
   const still = new WeakMap();                                     // pictures that never change are read once
@@ -102,75 +109,95 @@
     still.set(v, out); return out;
   }
 
+  const SKIP2D = {}, states = new WeakMap();                       // a drawing context -> what we remember about it
+
   function watch2d(canvas, ctx) {
     const log = { canvas, kind: '2d', attrs: ctx.getContextAttributes ? ctx.getContextAttributes() : {}, frames: [], now: [], list: [], self: id(ctx), gave: null, w: canvas.width, h: canvas.height, first: [canvas.width, canvas.height], rest: [] };
-    const had = new Map(), proto = Object.getPrototypeOf(ctx), mine = new WeakSet();
-    let clip = false, stack = [], busy = false;
+    const had = new Map(), mine = new WeakSet(), S = { clip: false, stack: [] };
+    let busy = false;
     const tell = (...op) => put(log, ...op);
-    function pull(src) {                       // everything another canvas did since we last drew from it, as our own commands
+    // What another canvas or a path did since we last drew with it becomes part of our own commands. Our own list only
+    // notes that it was used, so that a canvas drawing with both of us does not get it twice.
+    const only = (...op) => { if (++ops > LIMIT.all) throw new Error('more commands than we keep'); log.now.push(op); };
+    const upto = (key, end) => { const k = had.get(key) || 0; if (k > end) throw new Error('hidden canvases drawn from each other in an order we do not follow'); had.set(key, end); return k; };
+    function pull(src, end) {
       if (src === log) return;
       if (src.gave) throw new Error(src.gave);
-      let k = had.get(src);
-      if (k === undefined) { tell('canvas', src.self, 0, [src.kind, src.attrs, ...src.first]); k = 0; }
-      for (; k < src.list.length; k++) { const o = src.list[k]; tell(o[0], o[1], o[2] || (o[0] === 'canvas' || o[0] === 'Path2D' ? 0 : src.self), o[3]); }
-      had.set(src, k);
+      if (!had.has(src)) only('canvas', src.self, 0, [src.kind, src.attrs, ...src.first]);
+      for (let k = upto(src, end); k < end; k++) { const o = src.list[k]; if (o.src) pull(o.src, o.end); else if (o.path) path(o.path, o.end); else only(o[0], o[1], o[2] || src.self, o[3]); }
     }
-    function path(v) {
-      const s = story.get(v); if (!s) throw new Error('a path we did not see being made');
-      let k = had.get(v) || 0;
-      for (; k < s.length; k++) { if (s[k][4] instanceof P) path(s[k][4]); tell(...s[k].slice(0, 4)); }
-      had.set(v, k);
+    function path(v, end) {
+      const s = story.get(v);
+      for (let k = upto(v, end); k < end; k++) { if (s[k].path) path(s[k].path, s[k].end); only(...s[k]); }
     }
     const note = v => {
-      if (v === undefined) return null;
       if (v === null || typeof v !== 'object') return v;
-      if (v instanceof HTMLCanvasElement || (window.OffscreenCanvas && v instanceof OffscreenCanvas)) { const s = of.get(v); if (!s) return { p: [pixels(v, 0x1908)[2].b, v.width, v.height] }; pull(s); return { s: s.self }; }
+      if (v instanceof HTMLCanvasElement || (window.OffscreenCanvas && v instanceof OffscreenCanvas)) {
+        const s = of.get(v); if (!s) return { p: [pixels(v, 0x1908)[2].b, v.width, v.height] };
+        if (s !== log) { const end = s.list.length; pull(s, end); log.list.push({ src: s, end }); }
+        return { s: s.self };
+      }
       if (v instanceof HTMLVideoElement || (window.VideoFrame && v instanceof VideoFrame)) throw new Error('a video drawn on a canvas');
       if (v instanceof ImageData) return { d: [blob(v.data), v.width, v.height] };
+      if (v instanceof HTMLImageElement && !(v.complete && (v.currentSrc || v.src))) throw SKIP2D;     // not loaded yet: nothing is drawn
       if (v instanceof HTMLImageElement || v instanceof ImageBitmap || (window.SVGImageElement && v instanceof SVGImageElement)) return picture(v);
-      if (P && v instanceof P) { path(v); return { o: id(v) }; }
+      if (P && v instanceof P) { const s = story.get(v); if (!s) throw new Error('a path we did not see being made'); path(v, s.length); log.list.push({ path: v, end: s.length }); return { o: id(v) }; }
       if (v instanceof CanvasGradient || v instanceof CanvasPattern) { if (!mine.has(v)) throw new Error('a gradient or pattern made by another canvas'); return { o: id(v) }; }
       const q = plain(v); if (q === null) throw new Error('something drawn that we do not know');
       return q;
     };
     const covers = (x, y, w, h) => {           // does this rectangle hide all that was there?
-      const m = ctx.getTransform(); if (clip || m.b || m.c) return false;
+      const m = own.getTransform.call(ctx); if (S.clip || m.b || m.c) return false;
       const X = [m.a * x + m.e, m.a * (x + w) + m.e], Y = [m.d * y + m.f, m.d * (y + h) + m.f], e = .01;
       return Math.min(...X) <= e && Math.min(...Y) <= e && Math.max(...X) >= canvas.width - e && Math.max(...Y) >= canvas.height - e;
     };
-    const attempt = f => { if (log.gave || busy) return; busy = true; try { f(); } catch (e) { log.gave = e.message; log.list = []; log.now = []; } busy = false; };
-    const resized = () => attempt(() => { tell('size', null, 0, [log.w = canvas.width, log.h = canvas.height]); clip = false; stack = []; });
-    const fresh = () => { if (canvas.width !== log.w || canvas.height !== log.h) { busy = false; resized(); busy = true; } };
+    const opaque = () => ctx.globalAlpha === 1 && /^(source-over|copy)$/.test(ctx.globalCompositeOperation) && (!ctx.filter || ctx.filter === 'none') && String(ctx.fillStyle)[0] === '#';
+    const attempt = f => { if (log.gave || busy) return; busy = true; try { f(); } catch (e) { if (e !== SKIP2D) { log.gave = e.message; log.list = []; log.now = []; } } busy = false; };
+    const size = () => { tell('size', null, 0, [log.w = canvas.width, log.h = canvas.height]); S.clip = false; S.stack = []; };
+    const fresh = () => { if (canvas.width !== log.w || canvas.height !== log.h) size(); };
+    states.set(ctx, {
+      set(k, v) { attempt(() => { fresh(); if (given(k, [v])) tell('=' + k, null, 0, [note(v)]); }); },
+      call(k, a, f) {
+        let args = null;
+        attempt(() => {
+          fresh(); a = given(k, a); if (!a) return;
+          args = a.map(note);
+          if (k === 'reset' || (k === 'clearRect' && covers(...a)) || (k === 'fillRect' && opaque() && covers(...a))) tell('whole', null, 0, []);
+          if (k === 'save') S.stack.push(S.clip); else if (k === 'restore' && S.stack.length) S.clip = S.stack.pop(); else if (k === 'clip') S.clip = true; else if (k === 'reset') { S.clip = false; S.stack = []; }
+        });
+        const r = f();
+        if (args) attempt(() => {
+          const made = r && typeof r === 'object' ? id(r) : null;
+          tell(k, made, 0, args);
+          if (made) { mine.add(r); for (const m of ['addColorStop', 'setTransform']) if (typeof r[m] === 'function') { const g = r[m]; r[m] = function (...b) { attempt(() => tell(m, null, made, b.map(note))); return g.apply(r, b); }; } }
+        });
+        return r;
+      },
+    });
+    log.resized = () => attempt(size);
+    log.settle = () => { const m = own.getTransform.call(ctx); log.rest.push([m.a, m.b, m.c, m.d, m.e, m.f, S.stack.length, +S.clip].join()); };
+    logs.push(log); of.set(canvas, log);
+  }
+
+  // The commands are caught where the browser defines them, before the page's own scripts: a page may add commands or
+  // replace some, and what those really draw arrives here.
+  const own = {};
+  for (const C of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) {
+    const proto = C && C.prototype; if (!proto) continue;
     for (const k of Object.getOwnPropertyNames(proto)) {
       const d = Object.getOwnPropertyDescriptor(proto, k);
-      if (d.set) {
-        Object.defineProperty(ctx, k, { configurable: true, enumerable: true, get: () => d.get.call(ctx), set(v) { attempt(() => { fresh(); tell('=' + k, null, 0, [note(v)]); }); d.set.call(ctx, v); } });
-      } else if (typeof d.value === 'function' && k !== 'constructor' && !/^(get|is|measure|createImageData|drawFocus|scrollPath)/.test(k)) {
+      if (typeof d.value === 'function') own[k] = own[k] || d.value;
+      if (d.set) Object.defineProperty(proto, k, { ...d, set(v) { const s = states.get(this); if (s) s.set(k, v); d.set.call(this, v); } });
+      else if (typeof d.value === 'function' && k !== 'constructor' && !/^(get|is|measure|createImageData|drawFocus|scrollPath)/.test(k)) {
         const f = d.value;
-        ctx[k] = function (...a) {
-          let args;
-          attempt(() => {
-            fresh(); args = a.map(note);
-            if ((k === 'clearRect' && covers(...a)) || k === 'reset' || (k === 'fillRect' && ctx.globalAlpha === 1 && /^(source-over|copy)$/.test(ctx.globalCompositeOperation) && (!ctx.filter || ctx.filter === 'none') && String(ctx.fillStyle)[0] === '#' && covers(...a))) tell('whole', null, 0, []);
-            if (k === 'save') stack.push(clip); else if (k === 'restore' && stack.length) clip = stack.pop(); else if (k === 'clip') clip = true; else if (k === 'reset') { clip = false; stack = []; }
-          });
-          const r = f.apply(ctx, a);
-          attempt(() => {
-            const made = r && typeof r === 'object' ? id(r) : null;
-            tell(k, made, 0, args);
-            if (made) { mine.add(r); for (const m of ['addColorStop', 'setTransform']) if (typeof r[m] === 'function') { const g = r[m]; r[m] = function (...b) { attempt(() => tell(m, null, made, b.map(note))); return g.apply(r, b); }; } }
-          });
-          return r;
-        };
+        proto[k] = { [k](...a) { const s = states.get(this); return s ? s.call(k, a, () => f.apply(this, a)) : f.apply(this, a); } }[k];
       }
     }
-    // setting the size wipes a canvas, also when the size stays the same
-    for (const k of ['width', 'height']) {
-      const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(canvas), k);
-      if (d && d.set) Object.defineProperty(canvas, k, { configurable: true, enumerable: true, get: () => d.get.call(canvas), set(v) { d.set.call(canvas, v); resized(); } });
-    }
-    log.settle = () => { const m = ctx.getTransform(); log.rest.push([m.a, m.b, m.c, m.d, m.e, m.f, stack.length, +clip].join()); };
-    logs.push(log); of.set(canvas, log);
+  }
+  // setting the size wipes a canvas, also when the size stays the same
+  for (const C of [window.HTMLCanvasElement, window.OffscreenCanvas]) for (const k of ['width', 'height']) {
+    const d = C && Object.getOwnPropertyDescriptor(C.prototype, k);
+    if (d && d.set) Object.defineProperty(C.prototype, k, { ...d, set(v) { d.set.call(this, v); const l = of.get(this); if (l && l.resized) l.resized(); } });
   }
 
   const seen = new WeakSet(), get = HTMLCanvasElement.prototype.getContext;
