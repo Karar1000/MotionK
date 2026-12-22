@@ -96,6 +96,34 @@ def human_event(s, d):
     return s.add('human', kind, **out)
 
 
+def web_address(text):
+    """What a person types -> the address to open. 'example.com' and 'localhost:3000' are fine."""
+    text = str(text or '').strip()
+    if not re.match(r'[a-z][a-z0-9+.-]*://', text, re.I):
+        text = ('http://' if re.match(r'(localhost|127\.0\.0\.1)([:/]|$)', text, re.I) else 'https://') + text
+    try:
+        u = urlparse(text)
+        host, _ = u.hostname or '', u.port
+    except ValueError:
+        host = ''
+    if not host or re.search(r'\s', text) or len(text) > 2000 or u.scheme not in ('http', 'https') or '.' not in host and host != 'localhost':
+        raise ValueError('That is not a web address. It looks like example.com.')
+    if u.username or u.password:
+        raise ValueError('Leave the name and password out of the address: it is saved with the recording.')
+    return text
+
+
+def add_site(d):
+    """A website the person added on the page: a session of its own, recorded at once."""
+    from . import tools                                  # it needs this module too
+    opts = {k: kind(d[k]) for k, kind in (('seconds', float), ('scroll', int), ('start', float)) if d.get(k) not in (None, '')}
+    url = web_address(d.get('url'))
+    tools.check_recording(**opts)                        # before anything is written
+    s = Session.create(url)
+    tools.recreate_site(dict(session=s.id, **opts))
+    return dict(session=s.id)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -181,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._send({'error': 'too large'}, code=413)
             d = json.loads(self.rfile.read(n))
+            if urlparse(self.path).path == '/api/sites':
+                return self._send(add_site(d))
             m = re.fullmatch(r'/api/s/([a-z0-9-]+)/event', urlparse(self.path).path)
             if not m:
                 return self._send({'error': 'not found'}, code=404)

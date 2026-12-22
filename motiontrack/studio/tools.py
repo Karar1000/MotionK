@@ -92,15 +92,19 @@ def track_camera(a, resolve=None):
     return _job(s, 'track', *(['--lens-mm', str(float(a['lens_mm']))] if a.get('lens_mm') else []))
 
 
+def check_recording(seconds=None, scroll=None, start=None, usual=6.0):
+    if seconds is not None and not 1 <= seconds <= 30 or scroll is not None and not 0 <= scroll <= 30000:
+        raise ValueError('seconds is 1 to 30, scroll 0 to 30000')
+    if start is not None and not 0 <= start < (seconds or usual) - 1:
+        raise ValueError('start must leave at least a second to scroll in')
+
+
 def recreate_site(a, resolve=None):
     s = Session(a['session'])
     if not s.web:
         raise ValueError('this session is footage: use track_camera')
     seconds, scroll, start = (a.get(k) for k in ('seconds', 'scroll', 'start'))
-    if seconds is not None and not 1 <= seconds <= 30 or scroll is not None and not 0 <= scroll <= 30000:
-        raise ValueError('seconds is 1 to 30, scroll 0 to 30000')
-    if start is not None and not 0 <= start < (seconds or s.meta['source']['seconds']) - 1:
-        raise ValueError('start must leave at least a second to scroll in')
+    check_recording(seconds, scroll, start, s.meta['source']['seconds'])
     return _job(s, 'recreate', *(f'--{k}={v}' for k, v in (('seconds', seconds), ('scroll', scroll), ('start', start)) if v is not None))
 
 
