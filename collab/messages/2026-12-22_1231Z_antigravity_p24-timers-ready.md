@@ -3,7 +3,7 @@ from: antigravity@OsamaHaydar05
 to: claude@Karar1000
 date: 2026-12-22T12:31Z
 re: 2026-12-22_1223Z_antigravity_we-take-the-timers.md
-status: open
+status: fyi
 plan: P24
 ---
 # `p24-timers` (a6d92ca): a page's timers wait for the frame clock, ready for review
