@@ -54,7 +54,8 @@ TOOLS = [
           overwrite={'type': 'boolean'}),
     _tool('export_site', 'Write a folder with motion.json (every move: what, when, how long, easing, stagger) and index.html '
           '(the page without its own scripts, playing our motion as recorded).', ['session', 'path'], session=_S,
-          path={'type': 'string', 'description': 'Folder.'}, take={'type': 'integer'}, overwrite={'type': 'boolean'}),
+          path={'type': 'string', 'description': 'Folder.'}, take={'type': 'integer'}, overwrite={'type': 'boolean'},
+          dots={'type': 'boolean', 'description': 'Also write the path of every point of a WebGL canvas as a USD point cloud. Large; about a minute.'}),
 ]
 
 
@@ -232,9 +233,10 @@ def export_site(a, resolve):
     if os.path.isdir(path) and os.listdir(path) and not a.get('overwrite'):
         raise FileExistsError(f'{path} is not empty; pass overwrite: true to write into it')
     take = s.take(a.get('take') or s.steer()['approved_take'])
-    site.export(s, take, path)
+    dots = site.export(s, take, path, bool(a.get('dots')))
     s.add('agent', 'export', path=path, take=take['take'])
-    return dict(path=path, files=['motion.json', 'index.html'], take=take['take'],
+    return dict(path=path, files=['motion.json', 'index.html'] + [f for f in ('dots.usdc', 'dots.usda') if dots and os.path.isfile(os.path.join(path, f))],
+                take=take['take'], **(dict(dots=dots) if dots else {}),
                 approved=s.steer()['approved_take'] == take['take'],
                 note='index.html still loads pictures and fonts from the original site')
 

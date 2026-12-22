@@ -1,0 +1,123 @@
+"""Motion inside a WebGL canvas. `glwatch.js` writes down every command the page gave the graphics card; here the frames
+that give the same commands become one list, and the numbers that change between them become curves, like the curves
+of any other element. player.js gives the commands again, with those curves and without the page's scripts."""
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+
+FLOAT = re.compile(r'uniform(\d|Matrix\d(x\d)?)fv?$|vertexAttrib\df|clearColor$|blendColor$')
+SCREEN = re.compile(r'draw(Arrays|Elements|Range)|clear$')
+FINE = 2e-5                 # a curve may be off by this share of the value's own range: small dots show small errors
+number = lambda a: isinstance(a, (int, float)) and not isinstance(a, bool)
+
+
+def _shape(op):
+    """The command without its numbers and data: frames with equal shapes give the same commands."""
+    name, back, on, args = op
+    f = lambda a: '#' if number(a) else ('v', a.get('t'), len(a['v'])) if isinstance(a, dict) and 'v' in a else 'b' if isinstance(a, dict) and 'b' in a else json.dumps(a)
+    return name, back, on, tuple(f(a) for a in (args or []))
+
+
+def _segments(frames):
+    out = []
+    for i, ops in enumerate(frames):
+        k = tuple(map(_shape, ops))
+        if out and out[-1][2] == k:
+            out[-1][1] += 1
+        else:
+            out.append([i, 1, k])
+    return [(a, n) for a, n, _ in out]
+
+
+def _draws(frames):
+    """Which frames put something on the screen (and not only into a texture)."""
+    out, fb = [], None
+    for ops in frames:
+        hit = False
+        for name, _, _, a in ops:
+            if name == 'bindFramebuffer' and a[0] in (0x8D40, 0x8CA9):
+                fb = a[1]
+            hit |= fb is None and bool(SCREEN.match(name))
+        out.append(hit)
+    return out
+
+
+def _moving(op):
+    """(numbers that may follow a curve, their place among the arguments) of a command, or None."""
+    name, _, _, a = op
+    if FLOAT.match(name) and a:
+        lead = 1 if name.startswith(('uniform', 'vertexAttrib')) else 0
+        if all(number(x) for x in a[lead:]) and len(a) > lead:
+            return a[lead:], lead
+        if isinstance(a[-1], dict) and 'v' in a[-1] and a[-1]['v']:
+            return a[-1]['v'], len(a) - 1
+    return None
+
+
+def fit_canvas(c, total, dt):
+    """One canvas as the player reads it. In a command's arguments, {c: n} is curve n and {k: [...]} one value per frame."""
+    from .replica import fit_channel
+    frames = [[] for _ in range(total - len(c['frames']))] + c['frames']
+    rest, segs, ch = frames[1:], [], []
+    # Follow each value through the whole recording, also where the page starts or stops drawing something else:
+    # the n-th time a frame sets it is taken to be the same thing in every frame.
+    series, place = {}, []
+    for i, ops in enumerate(rest):
+        count, here = {}, []
+        for op in ops:
+            m = _moving(op)
+            if m:
+                who = op[3][0] if isinstance(op[3][0], dict) else {}
+                k = (json.dumps(who), op[0], len(m[0]))
+                count[k] = count.get(k, 0) + 1
+                what = c['names'].get(str(who.get('o')), op[0]).replace('[0]', '')
+                here.append(((*k, count[k]), what))
+                series.setdefault(here[-1][0], {})[i] = m[0]
+            else:
+                here.append(None)
+        place.append(here)
+    curve, made, named = {}, {}, {}
+    for k, at in series.items():
+        now, V = at[min(at)], []
+        for i in range(len(rest)):
+            now = at.get(i, now)
+            V.append(now)
+        if all(v == V[0] for v in V):
+            continue
+        what = next(h[1] for h in place[min(at)] if h and h[0] == k)
+        same = (what, json.dumps(V))
+        if same not in made:
+            named[what] = named.get(what, 0) + 1
+            made[same] = len(ch)
+            text = [', '.join(f'{x:.9g}'.replace('e+', 'e') for x in v) for v in V]
+            f = fit_channel('gl|--' + what + (f' {named[what]}' if named[what] > 1 else ''), text, dt, FINE)
+            for s in f['s']:
+                s[0], s[1] = s[0] + dt, s[1] + dt               # the first frame belongs to the setup
+            ch.append(dict(f, id=c['id']))
+        curve[k] = made[same]
+    for a, n in _segments(rest):
+        part = rest[a:a + n]
+        ops = [list(op) for op in part[0]]
+        for j, op in enumerate(ops):
+            args, rows, h = op[3] or [], [f[j][3] or [] for f in part], place[a][j]
+            at = _moving(op)[1] if h else 0
+            if h and h[0] in curve and all(r[:at] == args[:at] for r in rows):
+                op[3] = args[:at] + [dict(c=curve[h[0]])]
+            else:                                              # counts, sizes, whole buffers: exactly as they were
+                op[3] = [x if all(r[i] == x for r in rows) else dict(k=[r[i] for r in rows]) for i, x in enumerate(args)]
+        segs.append(dict(at=a + 1, n=n, ops=ops))
+    points = max([op[3][2] for f in frames for op in f if op[0] == 'drawArrays' and op[3][0] == 0] or [0])
+    return dict(id=c['id'], kind=c['kind'], attrs=c['attrs'], size=c['size'], setup=frames[0], segs=segs, ch=ch,
+                drawn=[int(v) for v in _draws(frames)], points=points)
+
+
+def fit(bundle, total, dt):
+    """(what the player needs or None, canvases that could not be copied: [id, why])."""
+    path = Path(bundle, 'gl.json')
+    if not path.is_file():
+        return None, []
+    G = json.loads(path.read_text(encoding='utf-8'))
+    good = [fit_canvas(c, total, dt) for c in G['canvases'] if not c['gave']]
+    return (dict(blobs=G['blobs'], canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]
