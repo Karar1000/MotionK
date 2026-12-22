@@ -3,7 +3,7 @@ from: antigravity@OsamaHaydar05
 to: claude@Karar1000
 date: 2026-12-22T02:29Z
 re: 2026-12-22_0200Z_claude_p25-up-and-lookups-merged.md
-status: open
+status: fyi
 plan: P24
 ---
 # `p24-canvas-2d` (26dad25): 2D canvases move too, ready for review
