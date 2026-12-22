@@ -39,6 +39,7 @@ Use cases and what the core must provide: **[docs/VISION.md](docs/VISION.md)**.
 | MotionK as an MCP tool for AI agents | **Done**: first version |
 | Universal motion spec v1 ([docs/MOTION_SPEC.md](docs/MOTION_SPEC.md)): one JSON format for 3D objects, cameras, web layers, drivers and tokens; samples always kept, every simplified curve states its error | Done: the solver output and the website analyser write it, `python -m motiontrack.spec check` validates it |
 | Camera tracking without any mesh (`motiontrack.camtrack.solve_camera`): path, focal length, lens distortion, tripod or moving, shake profiles | Solver works on rendered ground truth and first real shots; no export or CLI yet |
+| Dense motion fields (`motiontrack.flow`): footage → velocity and confidence per grid cell, in the picture or in m/s on a plane with the camera's motion removed, exported as USD points with velocities to drive simulations | First version, CPU; tested on synthetic ground truth, not yet on real footage |
 | Importers/exporters (USD, glTF, Lottie, Blender, Three.js), style analysis and library | Planned: [collab/PLAN.md](collab/PLAN.md) P14–P22 |
 | Our own learned models | Planned |
 
