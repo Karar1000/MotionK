@@ -57,7 +57,8 @@
       const box = document.createElement('span'), f = document.createElement('span'), away = `translate(${r.fill.in.x * 101}%, ${r.fill.in.y * 101}%)`;
       if (s.position === 'static') e.style.position = 'relative'; box.style.cssText = 'position:absolute;inset:0;overflow:hidden;border-radius:inherit'; f.style.cssText = `position:absolute;inset:0;background:${s.color};transform:${away}`;
       f.style.borderRadius = `${r.fill.in.radius} ${r.fill.in.radius} 0 0`; box.append(f); e.prepend(box);
-      steps.push([f, { transform: 'translate(0%, 0%)', borderRadius: '0%' }, { transform: away, borderRadius: f.style.borderRadius }, r.fill]);
+      const edge = { in: r.fill.in.edge ?? r.fill.in, out: r.fill.out?.edge ?? r.fill.out ?? r.fill.in.edge };    // its round edge straightens in its own time
+      steps.push([f, { transform: 'translate(0%, 0%)' }, { transform: away }, r.fill], [f, { borderRadius: '0%' }, { borderRadius: f.style.borderRadius }, edge]);
     }
     if (r.self) steps.push([e, { scale: r.self.in.scale.join(' ') }, { scale: '1 1' }, r.self]);
     if (r.picture) steps.push([e, { scale: `${r.picture.in.scale[1]}` }, { scale: `${r.picture.in.scale[0]}` }, r.picture]);
@@ -70,8 +71,12 @@
   for (const r of MOTION) if (r.on === 'pointer' && mouse) {
     const dot = document.createElement('div'), ink = document.createElement('div'), [small, big] = r.size ?? [10, 10]; let shown = false;
     dot.style.cssText = `position:fixed;left:0;top:0;z-index:99;pointer-events:none;opacity:0;${r.invert ? 'mix-blend-mode:difference' : ''}`; dot.ariaHidden = 'true';
-    ink.style.cssText = `width:${big}px;height:${big}px;margin:${-big / 2}px;border-radius:50%;background:${r.invert ? '#fff' : 'currentColor'};transform:scale(${small / big})`; dot.append(ink); document.body.append(dot);
-    addEventListener('mousemove', m => { const to = { transform: `translate(${m.clientX}px, ${m.clientY}px)` }; if (!shown) { shown = true; dot.style.opacity = 1; dot.style.transform = to.transform; } else go(dot, to, r); }, { passive: true });
+    ink.style.cssText = `width:${big}px;height:${big}px;margin:${-big / 2}px;border-radius:50%;background:${r.invert ? '#fff' : 'currentColor'};transform:scale(${small / big})`; document.body.append(dot);
+    const skin = document.createElement('div'); skin.append(ink); dot.append(skin); let goal = [0, 0], busy = false;
+    const pull = () => {                                                                     // the further it still has to go, the longer it is pulled
+      const m = new DOMMatrix(getComputedStyle(dot).transform), x = goal[0] - m.e, y = goal[1] - m.f, far = Math.hypot(x, y), s = Math.min(far * r.stretch.per_px, r.stretch.most);
+      skin.style.transform = far > .1 ? `rotate(${Math.atan2(y, x)}rad) scale(${1 + s}, ${1 - s})` : ''; busy = far > .1; if (busy) requestAnimationFrame(pull); };
+    addEventListener('mousemove', m => { const to = { transform: `translate(${m.clientX}px, ${m.clientY}px)` }; if (!shown) { shown = true; dot.style.opacity = 1; dot.style.transform = to.transform; } else go(dot, to, r); goal = [m.clientX, m.clientY]; if (r.stretch && !busy) { busy = true; requestAnimationFrame(pull); } }, { passive: true });
     let was = false; addEventListener('mouseover', m => { const is = !!m.target.closest('a[href],button,[role=button]'); if (is !== was) { was = is; go(ink, { transform: `scale(${is ? 1 : small / big})` }, r.over ?? r); } });
     document.documentElement.addEventListener('mouseleave', () => { shown = false; dot.style.opacity = 0; });
   }

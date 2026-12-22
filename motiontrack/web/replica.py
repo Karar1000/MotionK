@@ -42,6 +42,16 @@ def _numbers(v):
     return NUM.sub('\0', v), [float(x) for x in NUM.findall(v)]
 
 
+def _one_zero(vals):
+    """Nothing is nothing in any unit: a 0px among percentages is written as 0%, so that the move is not cut in two."""
+    split = [_numbers(v) for v in vals]
+    real = {f for f, n in split if any(n)}
+    if len({f for f, _ in split}) < 2 or len(real) != 1:
+        return vals
+    want, bare = real.pop(), lambda f: re.sub('\0(px|%)', '\0', f)
+    return [want.replace('\0', '0') if f != want and not any(n) and bare(f) == bare(want) else v for v, (f, n) in zip(vals, split)]
+
+
 def _to3d(form, nums):
     """matrix(...) -> matrix3d(...), for elements that switch between the two while they move."""
     if form.startswith('matrix(') and len(nums) == 6:
@@ -165,6 +175,7 @@ def fit_channel(p, series, dt, fine=None, quick=False):
 def _fit_channel(p, series, dt, fine=None, quick=False):
     """series: one value per frame (strings). Returns the channel the player reads: f = the value's text with its
     numbers taken out, s = moves [start, end, from, to, curve], plus how well it fits."""
+    series = _one_zero([_norm(p, v) for v in series])
     if p in STEP or len({_numbers(v)[0] for v in map(lambda v: _norm(p, v), series)}) > 1:
         vals = [_norm(p, v) for v in series]
         split = [_numbers(v) for v in vals]

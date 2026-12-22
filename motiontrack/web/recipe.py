@@ -91,7 +91,7 @@ def rules(A, moves, F):
         o, st = g[0], np.array([i['start'] for i in g])
         each = float(np.polyfit(np.arange(len(g)), st, 1)[0]) if len(g) > 1 else 0.0
         r = dict(n=len(g), ids=[i['id'] for i in g], trigger=o['trigger'], tag=o['f']['tag'], font=o['f']['font'], clip=o['f']['clip'], nav=o['f']['nav'], fixed=o['f']['fixed'],
-                 media=o['f']['media'], words=o['f']['words'], w=o['f']['w'], h=o['f']['h'], screen=A.size, each=each, total=each * (len(g) - 1), delay=float(st[0] if o['trigger'] == 'load' else o['delay'] or 0),
+                 media=o['f']['media'], words=o['f']['words'], w=o['f']['w'], h=o['f']['h'], screen=A.size, each=each, total=each * (len(g) - 1), delay=float(st[0] if o['trigger'] == 'load' else max(0, (o['delay'] or 0) - 2 * A.dt)),      # a page needs two frames to notice that something came into view
                  y=o['y'], lag=o['lag'], text=' '.join(A.names[i['id']][2] for i in g)[:50], move={})
         for k in o['parts']:
             ps = [i['parts'][k] for i in g]

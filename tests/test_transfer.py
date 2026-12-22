@@ -14,7 +14,8 @@ from motiontrack.web.recipe import facts, rules, settle
 from motiontrack.web.recorder import record_page
 from motiontrack.web.replica import scroll_inputs
 from motiontrack.web.stages import find_stages, find_zones
-from motiontrack.web.transfer import plan, roles, script
+from motiontrack.web import transfer
+from motiontrack.web.transfer import differences, plan, roles, script
 from motiontrack.web.triggers import Take, _padded, find
 
 CSS = '<style>*{margin:0;box-sizing:border-box}body{font:20px/1.2 sans-serif;padding:0 40px}h1{font-size:%dpx;padding-top:120px}.pic{height:400px;margin-top:80px;overflow:hidden}' \
@@ -88,3 +89,21 @@ def test_held_and_growing_section(tmp_path, way):
 def test_short_clip_notation():
     forms = _padded('clip-path', ['inset(0px 40px round 30px)', 'inset(0px 20px round 15px)', 'inset(0px)', 'none'])
     assert [v for _, v in forms] == [[0, 40, 0, 40, 30], [0, 20, 0, 20, 15], [0] * 5, [0] * 5]
+
+
+def test_one_command_does_it_all_and_checks_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(transfer, 'PACES', ((3.4, 1.7), (5.4, 2.3)))
+    a, b = tmp_path / 'a.html', tmp_path / 'b.html'
+    _page(a, 90, 'One two three four', 'This paragraph has nine words in it, all moving.', script(MOTION, 'a test'))
+    _page(b, 60, 'A headline with clearly more words in it', 'Only five words this time.', '')
+    before = b.read_text(encoding='utf-8')
+    r = transfer.carry(a.as_uri(), str(b), str(tmp_path / 'out'), 900, False, True, (1000, 700))
+    assert r['rows'] == ['headline', 'running text', 'pictures drift'] and r['not_used'] == [] and r['differences'] == []
+    assert 'const MOTION' in (tmp_path / 'out' / 'motion.js').read_text(encoding='utf-8') and b.read_text(encoding='utf-8') == before
+
+
+def test_differences_are_the_ones_a_person_would_see():
+    row = lambda **k: dict(dict(name='links', seconds=.5, ease='expo.out', shift='-100%'), **k)
+    assert differences([row()], [row(seconds=.52, shift='-103%')]) == []
+    assert differences([row()], [row(seconds=.6, ease='none')]) == [('links', 'seconds', .5, .6), ('links', 'ease', 'expo.out', 'none')]
+    assert differences([row()], []) == [('links', 'whole row', 'there', 'missing')]

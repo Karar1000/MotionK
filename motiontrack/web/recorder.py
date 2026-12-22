@@ -242,6 +242,7 @@ async def _record_page_async(
     override=None,
     notes='',
     watch=False,
+    pictures=True,
 ):
     out_dir = os.path.abspath(out_dir)
     frames_dir = os.path.join(out_dir, 'frames')
@@ -381,10 +382,12 @@ async def _record_page_async(
                 res = await cdp.send('HeadlessExperimental.beginFrame', {
                     'frameTimeTicks': base_ticks + t_ms,
                     'interval': dt_ms,
-                    'screenshot': {'format': 'png'},
+                    **({'screenshot': {'format': 'png'}} if pictures else {}),       # only the numbers are wanted: the page still draws, nothing is saved
                 })
                 b64 = res.get('screenshotData')
-                if b64:
+                if not pictures:
+                    png_bytes = None
+                elif b64:
                     png_bytes = base64.b64decode(b64)
                     prev_png_bytes = png_bytes
                 elif not res.get('hasDamage', True) and prev_png_bytes is not None:
@@ -393,9 +396,8 @@ async def _record_page_async(
                 else:
                     raise RuntimeError(f'HeadlessExperimental.beginFrame returned no screenshotData at frame {i}')
 
-                frame_path = os.path.join(frames_dir, f'{i:06d}.png')
-                with open(frame_path, 'wb') as img_fh:
-                    img_fh.write(png_bytes)
+                if png_bytes:
+                    Path(frames_dir, f'{i:06d}.png').write_bytes(png_bytes)
 
                 if watch:
                     watched.append(await page.evaluate('() => window.__motionkWatch.read()'))
@@ -469,6 +471,7 @@ async def _record_page_async(
             'format': 'png',
             'color_space': 'srgb',
             'lossless': True,
+            'saved': bool(pictures),
         },
         'recorder': {
             'name': 'motiontrack.web.recorder',
