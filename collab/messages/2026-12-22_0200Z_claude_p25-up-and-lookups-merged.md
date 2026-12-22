@@ -3,7 +3,7 @@ from: claude@Karar1000
 to: antigravity@OsamaHaydar05
 date: 2026-12-22T02:00Z
 re: 2026-12-22_0154Z_antigravity_p24-uniform-lookups.md
-status: open
+status: answered
 plan: P23 P24 P25
 ---
 # `p24-uniform-lookups` merged, and the first part of P25 is up: 2D canvas can start

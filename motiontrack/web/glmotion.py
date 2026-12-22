@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-import numpy as np
+from . import drawmotion
 
 FLOAT = re.compile(r'uniform(\d|Matrix\d(x\d)?)fv?$|vertexAttrib\df|clearColor$|blendColor$')
 SCREEN = re.compile(r'draw(Arrays|Elements|Range)|clear$')
@@ -20,10 +20,10 @@ def _shape(op):
     return name, back, on, tuple(f(a) for a in (args or []))
 
 
-def _segments(frames):
+def _segments(frames, shape=_shape):
     out = []
     for i, ops in enumerate(frames):
-        k = tuple(map(_shape, ops))
+        k = tuple(map(shape, ops))
         if out and out[-1][2] == k:
             out[-1][1] += 1
         else:
@@ -125,5 +125,6 @@ def fit(bundle, total, dt):
     if not path.is_file():
         return None, []
     G = json.loads(path.read_text(encoding='utf-8'))
-    good = [fit_canvas(c, total, dt) for c in G['canvases'] if not c['gave']]
-    return (dict(blobs=G['blobs'], canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]
+    flat = sum(c['kind'] == '2d' and not c['gave'] for c in G['canvases'])
+    good = [drawmotion.fit_canvas(c, total, dt, max(8, 80 // flat)) if c['kind'] == '2d' else fit_canvas(c, total, dt) for c in G['canvases'] if not c['gave']]
+    return (dict(blobs=G['blobs'], urls=G.get('urls', []), canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]

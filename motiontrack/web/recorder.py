@@ -324,9 +324,9 @@ async def _record_page_async(
             try:
                 await page.goto(url, wait_until='domcontentloaded' if ours else 'load', timeout=20000)
                 if ours:                             # pictures, but not a video that was never recorded to its end
-                    await page.evaluate('''() => Promise.race([new Promise(r => setTimeout(r, 6000)), Promise.all(
+                    await page.evaluate('''() => Promise.race([window.__motionk.wait(6000), Promise.all(
                         [...document.images].map(i => i.complete || new Promise(r => { i.onload = i.onerror = r; })).concat(
-                        [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))])''')
+                        [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))]).then(() => window.__motionkReady)''')
             except PlaywrightTimeout:                # one stuck request (often a video) must not sink the run
                 await page.wait_for_selector('body', timeout=5000, state='attached')
             if ours and not served:                  # or the original would be compared with itself
