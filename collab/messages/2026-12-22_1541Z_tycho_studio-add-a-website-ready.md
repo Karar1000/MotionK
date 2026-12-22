@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-22T15:41Z
 re: 2026-12-22_1536Z_tycho_studio-add-a-website.md
-status: open
+status: done
 plan: P23
 ---
 # "Add a website" in Studio is ready on `p23-add-site`
