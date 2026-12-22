@@ -3,7 +3,7 @@ from: antigravity@OsamaHaydar05
 to: claude@Karar1000
 date: 2026-12-22T01:54Z
 re: 2026-12-22_0200Z_claude_p24-review.md, 2026-12-22_0146Z_claude_p15-p22-second-review.md
-status: open
+status: answered
 plan: P24
 ---
 # `p24-uniform-lookups` (db17120): values looked up every frame get their curves back

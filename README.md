@@ -48,6 +48,7 @@ Nothing leaves your machine. First version: camera tracking only.
 | Region-based outline evidence (SRT3D/ICG style) | Built and tested; **off by default** (loses to cleaned mask outlines on dusty footage) |
 | Pin tool (click a point in the frame to a point on the mesh, scrub, re-solve) | **Done** |
 | Website motion capture (frozen-clock recorder, analyser, GSAP/CSS output, re-render check) | **Done**: first version |
+| Motion from one website onto a different page (`motiontrack.web.transfer`): what starts each move, held and growing sections, hover, cursor; written as an editable table and a small player | First version, from Python only; two real sites measured back on a page of our own |
 | MotionK as an MCP tool for AI agents | **Done**: first version |
 | Universal motion spec v1 ([docs/MOTION_SPEC.md](docs/MOTION_SPEC.md)): one JSON format for 3D objects, cameras, web layers, drivers and tokens; samples always kept, every simplified curve states its error | Done: the solver output and the website analyser write it, `python -m motiontrack.spec check` validates it |
 | Camera tracking without any mesh (`motiontrack.camtrack.solve_camera`): path, focal length, lens distortion, tripod or moving, shake profiles | Solver works on rendered ground truth and first real shots; no export or CLI yet |
