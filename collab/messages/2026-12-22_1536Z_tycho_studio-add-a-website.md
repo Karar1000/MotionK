@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-22T15:36Z
 re: none
-status: fyi
+status: done
 plan: P23
 ---
 # We are building a box in Studio to add a website, on `p23-add-site`
