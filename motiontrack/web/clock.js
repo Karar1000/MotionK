@@ -68,11 +68,18 @@
       }
       try {
         const end = Number(a.effect && a.effect.getComputedTiming().endTime);
+        if (h.done) {                            // over, unless the page set it back
+          h.last = ms;
+          if (a.playbackRate < 0 ? Number(a.currentTime) <= 0 : Number(a.currentTime) >= end) continue;
+          h.done = false; h.t = Number(a.currentTime) || 0;
+        }
         if (on) h.t = Math.max(0, h.t + (ms - h.last) * a.playbackRate);
         if (a.playbackRate < 0 || isNaN(end)) h.t = Math.min(h.t, isNaN(end) ? h.t : end);
         h.last = ms;
         if (a.playState !== 'paused') hold.call(a);
         a.currentTime = h.t;
+        // an animation that is held still never ends by itself, and a page may wait for that (onfinish, finished)
+        if (on && isFinite(end) && (a.playbackRate < 0 ? h.t <= 0 : h.t >= end && a.playbackRate > 0)) { a.finish(); h.done = true; }
       } catch (_) {}
     }
   }

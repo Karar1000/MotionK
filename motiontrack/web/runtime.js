@@ -6,7 +6,7 @@
     'circ.out': p => Math.sqrt(1 - (1 - p) ** 2), 'expo.out': p => 1 - (2 ** (-10 * p) * (1 - p) + (1 - p) ** 6 * p), 'back.out': p => 1 - (1 - p) ** 2 * (2.70158 * (1 - p) - 1.70158) };
   const ease = n => curves[n] ? `linear(${Array.from({ length: 61 }, (_, k) => +curves[n](k / 60).toFixed(4)).join(',')})` : n;
   const css = s => ({ ...('opacity' in s && { opacity: s.opacity }), ...('inset' in s && { clipPath: `inset(${s.inset})` }),
-    ...(('x' in s || 'y' in s || 'scale' in s) && { transform: `translate(${s.x ?? 0}, ${s.y ?? 0}) scale(${s.scale ?? 1})` }) });
+    ...('shape' in s && { clipPath: s.shape }), ...(['x', 'y', 'scale', 'scaleY', 'rotate'].some(k => k in s) && { transform: `translate(${s.x ?? 0}, ${s.y ?? 0}) rotate(${s.rotate ?? '0deg'}) scale(${s.scale ?? 1}, ${s.scaleY ?? s.scale ?? 1})` }) });
   const words = e => {                                   // each word gets a mask and a part that slides behind it
     const list = e.textContent.trim().split(/\s+/); e.setAttribute('aria-label', list.join(' ')); e.textContent = '';
     return list.map((w, k) => {
@@ -15,8 +15,31 @@
       m.append(i); e.append(m, k < list.length - 1 ? ' ' : ''); return i;
     });
   };
+  const lines = e => {                                   // the lines as the browser broke them, each behind its own mask
+    const list = e.textContent.trim().split(/\s+/), probe = list.map(w => Object.assign(document.createElement('span'), { textContent: w })), rows = [];
+    e.setAttribute('aria-label', list.join(' ')); e.textContent = ''; probe.forEach((s, k) => e.append(s, k < list.length - 1 ? ' ' : ''));
+    probe.forEach((s, k) => { const y = s.offsetTop, r = rows[rows.length - 1]; if (r && Math.abs(r.y - y) < 4) r.w.push(list[k]); else rows.push({ y, w: [list[k]] }); });
+    e.textContent = ''; return rows.map(r => {
+      const m = document.createElement('span'), i = document.createElement('span'); m.ariaHidden = 'true'; i.textContent = r.w.join(' ');
+      m.style.cssText = 'display:block;overflow:hidden;white-space:nowrap;padding:.08em .05em .16em;margin:-.08em -.05em -.16em'; i.style.cssText = 'display:inline-block;transform-origin:left top'; m.append(i); e.append(m); return i; });
+  };
+  const stage = {}, make = kind => {                     // a curtain in the page's own two colours, with a bar that fills on it
+    if (!stage.curtain) { const c = stage.curtain = document.createElement('div'), b = stage.bar = document.createElement('div'), s = getComputedStyle(document.body); c.ariaHidden = 'true'; c.className = 'curtain'; b.className = 'bar';
+      c.style.cssText = `position:fixed;inset:0;z-index:95;display:grid;place-items:center;background:${s.color}`; b.style.cssText = `width:3px;height:110px;background:${/, 0\)$/.test(s.backgroundColor) ? '#fff' : s.backgroundColor};transform-origin:center bottom`;
+      const hold = stage['bar leaves'] = document.createElement('div'); hold.className = 'bar-holder'; hold.append(b); c.append(hold); document.body.append(c); }
+    return stage[kind]; };
+  // a row with `after` waits for another row, not for a clock: with more words, or a slower curve, everything behind it moves along
+  const marks = {}, value = n => {                       // a curve as a function of time, also for cubic-bezier(...)
+    if (curves[n]) return curves[n]; const c = (/cubic-bezier\((.*)\)/.exec(n) ?? [0, { ease: '.25,.1,.25,1', 'ease-in': '.42,0,1,1', 'ease-out': '0,0,.58,1', 'ease-in-out': '.42,0,.58,1' }[n] ?? '0,0,1,1'])[1].split(',').map(Number);
+    const b = (a, d, t) => 3 * a * t * (1 - t) ** 2 + 3 * d * t * t * (1 - t) + t ** 3; return p => { let l = 0, h = 1; for (let k = 0; k < 40; k++) { const t = (l + h) / 2; b(c[0], c[2], t) < p ? l = t : h = t; } return b(c[1], c[3], l); };
+  };
+  const mark = (r, n) => {                               // when it begins, when its last part begins, looks finished (95 % there) and is finished
+    const w = marks[r.after], begins = (w ? r.mark === 'under way' ? w.at(r.done) : w[r.mark ?? 'begins'] : 0) + (r.wait ?? 0) + (r.delay ?? 0), last = begins + (r.total !== undefined ? (n > 1 ? r.total : 0) : (r.step ?? 0) * (n - 1));
+    const lead = Object.values(r.parts).reduce((a, b) => b.seconds > a.seconds ? b : a), f = value(lead.ease), at = p => { let k = 0; while (k < 400 && f(k / 400) < p) k++; return last + lead.seconds * k / 400; };
+    marks[r.name] = { begins, at, 'last begins': last, next: last + (r.step ?? (n > 1 ? (r.total ?? 0) / (n - 1) : 0)), arrives: at(.95), ends: last + lead.seconds }; return begins;
+  };
   const play = (els, r) => els.map((e, k) => {
-    const n = els.length - 1, wait = (r.delay ?? 0) + (r.total !== undefined ? (n ? r.total * k / n : 0) : (r.step ?? 0) * k);
+    const n = els.length - 1, wait = (r.start ?? r.delay ?? 0) + (r.total !== undefined ? (n ? r.total * k / n : 0) : (r.step ?? 0) * k);
     return Object.entries(r.parts).map(([, p]) => { const a = e.animate([css(p.from), css(p.to)], { duration: p.seconds * 1000, delay: wait * 1000, easing: ease(p.ease), fill: 'both' }); a.pause(); return a; });
   }).flat();
   const clamp = v => Math.min(1, Math.max(0, v)), follow = f => { addEventListener('scroll', f, { passive: true }); addEventListener('resize', f); new ResizeObserver(f).observe(document.body); f(); };      // fonts and pictures that arrive late move things too
@@ -80,9 +103,9 @@
     let was = false; addEventListener('mouseover', m => { const is = !!m.target.closest('a[href],button,[role=button]'); if (is !== was) { was = is; go(ink, { transform: `scale(${is ? 1 : small / big})` }, r.over ?? r); } });
     document.documentElement.addEventListener('mouseleave', () => { shown = false; dot.style.opacity = 0; });
   }
-  for (const r of MOTION) if (!['held', 'page colour', 'hover', 'pointer'].includes(r.on)) for (const box of r.together ? [null] : document.querySelectorAll(r.what)) {
-    const els = r.together ? [...document.querySelectorAll(r.what)] : r.split === 'words' ? words(box) : [box];
-    if (r.on === 'load') play(els, r).forEach(a => a.play());
+  const start = () => { for (const r of MOTION) if (!['held', 'page colour', 'hover', 'pointer'].includes(r.on)) for (const box of r.make ? [make(r.make)] : r.together ? [null] : document.querySelectorAll(r.what)) {
+    const els = r.together ? [...document.querySelectorAll(r.what)] : r.split === 'words' ? words(box) : r.split === 'lines' ? lines(box) : [box];
+    if (r.on === 'load') { r.start = mark(r, els.length); play(els, r).forEach(a => a.play()); }
     if (r.on === 'view') {
       const run = play(els, r), seen = new IntersectionObserver(([e]) => { if (e.isIntersecting) { run.forEach(a => a.play()); seen.disconnect(); } }, { rootMargin: `0px 0px ${Math.round((r.at - 1) * 100)}% 0px` });
       seen.observe(box);
@@ -96,5 +119,10 @@
         box.style.transform = `translateY(${r.from + (r.to - r.from) * p}%) scale(${r.scale})`; };
       follow(move);
     }
-  }
+  } };
+  const split = MOTION.filter(r => r.split === 'lines');  // where a line breaks is only known once its font is there
+  if (!split.length) return start();
+  if (MOTION.some(r => r.make)) make('curtain');
+  const wait = split.flatMap(r => [...document.querySelectorAll(r.what)]); wait.forEach(e => { e.style.visibility = 'hidden'; });
+  Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]).then(() => { wait.forEach(e => { e.style.visibility = ''; }); start(); });
 })();

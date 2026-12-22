@@ -46,6 +46,9 @@ def _parts(m, box):
             out['scale'] = dict(v=(sa, sb))
         elif abs(sa - 1) > 2e-3:
             out['scale'] = dict(v=(sa, sa))
+        ha, hb = np.hypot(a[2], a[3]), np.hypot(b[2], b[3])
+        if abs(ha - hb) > 2e-3 and abs((ha - hb) - (sa - sb)) > 2e-3:
+            out['scaleY'] = dict(v=(ha, hb))
         ra, rb = np.degrees(np.arctan2(a[1], a[0])), np.degrees(np.arctan2(b[1], b[0]))
         if abs(ra - rb) > .2 and min(sa, sb) > .01:
             out['rotate'] = dict(v=(ra, rb))
@@ -53,6 +56,8 @@ def _parts(m, box):
         out['opacity'] = dict(v=(a[0], min(1, max(0, b[0]))))
     elif m['form'].startswith('inset('):
         out['clip'] = dict(v=(a.tolist(), b.tolist()), form=m['form'])
+    elif p == 'clip-path':
+        out['shape'] = dict(v=(a.tolist(), b.tolist()), form=m['form'])
     return out
 
 

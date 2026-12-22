@@ -247,6 +247,7 @@ async def _record_page_async(
     notes='',
     watch=False,
     pictures=True,
+    change=None,
 ):
     out_dir = os.path.abspath(out_dir)
     frames_dir = os.path.join(out_dir, 'frames')
@@ -297,6 +298,8 @@ async def _record_page_async(
 
         ctx = await browser.new_context(**ctx_kwargs)
         await ctx.add_init_script(init_bootstrap)
+        if change:                                   # a script that alters the page before its own scripts run (causes.py)
+            await ctx.add_init_script(change)
 
         page = await ctx.new_page()
         if har_replay_path and os.path.isfile(har_replay_path):

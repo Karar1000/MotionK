@@ -29,6 +29,7 @@ ROLES = r"""() => {
   const head = document.querySelector('header'), out = { header: head && name(head), nav: [], title: null, lead: [], main: null, pictures: [], labels: [], texts: [], blocks: [] };
   const inHead = e => head && head.contains(e), links = head ? [...head.querySelectorAll('a,button')] : [];
   out.nav = [...new Set(links.map(name))];
+  const mark = head && [...head.querySelectorAll('*')].find(e => !e.children.length && !links.some(l => l.contains(e)) && (e.textContent.trim() || e.matches('svg,img'))); out.logo = mark && name(mark);
   const heads = all.filter(e => text(e) && !inHead(e)), early = heads.filter(e => top(e) < vh), t = early.sort((a, b) => font(b) - font(a))[0]; out.title = t && name(t);
   const pics = all.filter(e => /^(IMG|VIDEO|PICTURE|CANVAS)$/.test(e.tagName) && e.getBoundingClientRect().width > vw * .25);
   const hold = e => { const p = e.parentElement; return p.children.length === 1 ? p : e; }, m = pics.sort((a, b) => top(a) - top(b))[0]; out.main = m && name(hold(m));
@@ -49,6 +50,9 @@ ROLES = r"""() => {
   out.accent = strong && strong[0] > 24 ? [getComputedStyle(strong[1]).backgroundColor, getComputedStyle(strong[1]).color] : null;
   for (const k in out) if (Array.isArray(out[k]) && k !== 'accent') out[k] = [...new Set(out[k])];
   return out; }"""
+
+
+SCREEN = (1440, 900)
 
 
 def _address(page):
@@ -73,8 +77,13 @@ def _side(r, k):
     for p, m in r['move'].items():
         if p in 'xy':
             out[p] = (f"{m['own'][k] * 100:.0f}%" if m['unit'] == '%' else f"{m['px'][k]:.0f}px").replace('-0', '0')
-        elif p in ('opacity', 'scale'):
+        elif p in ('opacity', 'scale', 'scaleY'):
             out[p] = abs(round(float(m['v'][k]), 2))
+        elif p == 'rotate':
+            out[p] = f"{m['v'][k]:.1f}deg"
+        elif p == 'shape' and m['form'].startswith('polygon('):         # corners in px: as a share of the screen they were measured on
+            v, unit = m['v'][k], [u.endswith('px') for u in m['form'][8:-1].replace(',', ' ').split()]
+            out[p] = 'polygon(' + ', '.join(' '.join(f'{v[i + j] / (SCREEN[j] if unit[i + j] else 1) * (100 if unit[i + j] else 1):.0f}%' for j in (0, 1)) for i in range(0, len(v), 2)) + ')'
         elif p == 'clip':
             out['inset'] = ' '.join(f'{round(v) or 0}%' for v in m['v'][k][:4])
     return out

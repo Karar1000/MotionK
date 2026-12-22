@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .replica import STEP, _ease, _norm, _one_zero, _numbers, _to3d
+from .replica import EASES, STEP, _ease, _norm, _one_zero, _numbers, _to3d, bezier
 
 LAGS = (0, .05, .1, .15, .2, .3, .4, .6, .8, 1.2)                      # how far a scroll-driven value may trail, s
 
@@ -133,6 +133,14 @@ def _by_scroll(A, B, Va, Vb, on):
     return best
 
 
+def unturned(V):
+    """A 2D matrix as x, y, angle, width, height, lean. Something that turns does not go straight from matrix to matrix."""
+    a, b, c, d, x, y = (V[:, [0, 1, 4, 5, 12, 13]] if V.shape[1] == 16 else V).T
+    w = np.hypot(a, b)
+    h = np.where(w > 1e-9, (a * d - b * c) / np.maximum(w, 1e-9), np.hypot(c, d))
+    return np.round(np.c_[x, y, np.degrees(np.unwrap(np.arctan2(b, a))), w, h, (a * c + b * d) / np.maximum(w, 1e-9)], 4)     # rounded: noise is not a move
+
+
 def _begun(T, V, a, b):
     """When a move started, and when it had covered half and nine tenths of its way: sharper than its last frame."""
     q, _ = progress(V, a, b)
@@ -154,6 +162,42 @@ def _cause(A, B, ta, tb):
         return None
     k = int(np.argmin(np.where(ok, off, 9)))
     return (float(y[k]), max(0.0, float(late[k]))) if off[k] <= 1.5 * A.dt else None
+
+
+def together(T, M):
+    """Parts that make the same move share one curve and duration. Caught at other moments between two frames, the same curve
+    can pass for its neighbour, so all of them decide: the one that fits the whole family best."""
+    fam = {}
+    for m in M:
+        if m.get('curve') and m['trigger'] != 'scroll':
+            size = np.abs(np.asarray(m['b']) - m['a']).max() or 1
+            for f in fam.setdefault((*T.names[m['id']][:2], m['p'], m['form'], m['trigger']), []):
+                if np.abs(np.asarray(f[0]['a']) - m['a']).max() < .02 * size and np.abs(np.asarray(f[0]['b']) - m['b']).max() < .02 * size and abs(f[0]['dur'] - m['dur']) < .4 * max(f[0]['dur'], m['dur']):
+                    f.append(m)
+                    break
+            else:
+                fam[(*T.names[m['id']][:2], m['p'], m['form'], m['trigger'])].append([m])
+    for f in (f for g in fam.values() for f in g):
+        ways = {(str(m['curve']), round(m['dur'], 2)): (m['curve'], m['dur']) for m in f}
+        if len(ways) < 2:
+            continue
+        runs = [(m, min((progress(v, m['i'], m['j']) for v in ([T.ch[m['id'], m['p']][1]] + ([unturned(T.ch[m['id'], m['p']][1])] if m['p'] == 'transform' and T.ch[m['id'], m['p']][1].shape[1] in (6, 16) else []))), key=lambda r: r[1])[0], T.t[m['i']:m['j'] + 1]) for m in f]
+        best = None
+        for c, d in ways.values():
+            e = EASES[c] if isinstance(c, str) else lambda p, c=c: bezier(c, p)
+            off, at = [], []
+            for m, q, t in runs:
+                s = m['start'] + np.linspace(-.6, .6, 37) * T.dt
+                r = [np.sqrt(np.mean((np.asarray(e(np.clip((t - v) / d, 0, 1))) - q) ** 2)) for v in s]
+                off.append(min(r))
+                at.append(float(s[int(np.argmin(r))]))
+            if best is None or max(off) < best[0]:
+                best = max(off), c, d, at
+        if best[0] > .012:                                             # no one curve is right for all: they are not one family
+            continue
+        for m, s in zip(f, best[3]):
+            m.update(curve=best[1], dur=best[2], start=s)
+    return M
 
 
 def find(A, B):
@@ -183,6 +227,8 @@ def find(A, B):
             if b - a < 2:
                 continue
             q, bend = progress(Va, a, b)
+            if bend >= .03 and p == 'transform' and Va.shape[1] in (6, 16):
+                q, bend = min((q, bend), progress(unturned(Va), a, b), key=lambda r: r[1])
             ta, ha, na = _begun(A, Va, a, b)
             got = None
             for c, d in sb:                                            # the same move in the other recording: same path, same pace
@@ -210,4 +256,4 @@ def find(A, B):
                 if f:
                     mv.update(start=f[0] / 1000, dur=(f[1] - f[0]) / 1000, curve=f[2], b=Va[a] + (Va[b] - Va[a]) * f[3])
             out.append(mv)
-    return out
+    return together(A, out)
