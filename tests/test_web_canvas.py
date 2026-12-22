@@ -116,6 +116,15 @@ const step=()=>{if(performance.now()<300)return requestAnimationFrame(step);h.in
     assert r['off_worst'] < .05 and not r['astray'], (r['off'], r['astray'])
 
 
+def test_shapes_that_slide_into_an_svg_are_painted(tmp_path):
+    page = '''<!doctype html><style>body{margin:0;background:#f9a}#w{position:fixed;inset:0;overflow:hidden}svg{display:block;width:800px;height:280px;margin-top:10px}
+path{translate:0 125%;transition:translate .5s ease-out}.on path{translate:0 0}</style><body><div id=w><svg viewBox="0 0 800 280"><g><path d="M20 10h200v250h-200z"/></g></svg>
+<svg viewBox="0 0 800 280"><g><path style="transition-delay:.1s" d="M300 10h200v250h-200z"/></g></svg></div><script>
+const step=()=>{if(performance.now()<200)return requestAnimationFrame(step);w.classList.add('on')};step()</script></body>'''
+    r = _record(tmp_path, page, 1.1)
+    assert r['off_worst'] < .5, r['off']
+
+
 def test_a_video_stands_still_when_there_is_too_much_of_it(tmp_path, monkeypatch):
     from motiontrack.web import recorder
     js = tmp_path / 'js'
