@@ -98,11 +98,30 @@ def test_blank_areas_and_straight_edges_are_not_trusted():
     assert f.conf[:, 3:-3, 38:42].mean() < 0.1
 
 
+@pytest.mark.parametrize('size', [0.7, 1.0])
+def test_film_grain_on_an_empty_backdrop_is_not_trusted_motion(size):
+    """Grain a few pixels wide is texture that is new in every frame; now and then two frames match by chance."""
+    rng, frames = np.random.default_rng(11), []
+    slope = np.linspace(90, 120, W, dtype=np.float32)
+    for _ in range(5):
+        n = cv2.GaussianBlur(rng.normal(size=(H, W)).astype(np.float32), (0, 0), size)
+        frames.append(np.clip(slope + 3 * n / n.std(), 0, 255).round().astype(np.uint8))
+    f = flow.measure(frames, 1.0)
+    moving = (f.conf > 0.5) & (np.linalg.norm(f.v, axis=-1) > 1)
+    assert moving.mean() < 0.001                                 # 2-4 % when one match is enough
+    pair = flow.measure(frames[:2], 1.0)                         # two frames: nothing to check against, still an answer
+    assert pair.v.shape[0] == 2
+
+
 def test_masks_colour_and_bad_input():
     frames, _ = swirl_clip(3)
     m = np.zeros((H, W), np.uint8); m[:, :240] = 255
     f = flow.measure([np.repeat(a[..., None], 3, -1) for a in frames], FPS, step=8, masks=[m] * 3)
     assert f.conf[:, :, 30:].max() == 0 and f.conf[:, :, :30].mean() > 0.9
+    with pytest.raises(ValueError, match='frame 2 .* no mask'):
+        flow.measure(frames, FPS, masks=[m] * 2)
+    with pytest.raises(ValueError, match='mask of frame 0'):
+        flow.measure(frames, FPS, masks=[m[:, :100]] * 3)
     with pytest.raises(ValueError, match='two frames'):
         flow.measure(frames[:1], FPS)
     with pytest.raises(ValueError, match='same size'):

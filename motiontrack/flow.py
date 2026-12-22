@@ -20,6 +20,9 @@ import numpy as np
 
 from .spec.io import arr, new_doc
 
+_TURN = 0.5                      # how much a motion may change from one frame to the next, as a share of its speed
+_SLACK = 4.0                     # ... or this many `tol`, whichever is more
+_BACKED = 0.3                    # confidence needed on both sides for one to back the other
 _WINDOW = 4.0                    # sigma (px) of the neighbourhood that decides how well a pixel's motion is pinned down
 
 
@@ -88,31 +91,91 @@ def _confidence(a, b, ab, ba, tol):
     return np.where(inside, np.exp(-(loop2 + match2) / (2 * tol * tol)), 0).astype(np.float32)
 
 
+def _carries_on(f1, f0, tol):
+    """Is the motion `f1` out of a frame a continuation of the motion `f0` into it? Speeding up or turning is fine."""
+    d2, s2 = np.sum((f1 - f0) ** 2, -1), np.maximum(np.sum(f1 * f1, -1), np.sum(f0 * f0, -1))
+    return d2 < np.maximum((_SLACK * tol) ** 2, _TURN ** 2 * s2)
+
+
+def _shake(f0, c0, f1, c1):
+    """The change of motion the whole picture shares, (H, W, 2) or 0: a handheld camera jerks everything at once.
+
+    An affine fit that most of the picture's trusted points must follow; too few points (grain, a blank wall) say nothing."""
+    H, W = c0.shape
+    px = np.stack(np.meshgrid(np.arange(4, W, 8), np.arange(4, H, 8)), -1).reshape(-1, 2)
+    x, y = px.T
+    ok = (c0[y, x] > 0.5) & (c1[y, x] > 0.5)
+    if ok.sum() < max(12, 0.01 * len(px)):
+        return 0.0
+    p, d = px[ok].astype(np.float32), (f1 - f0)[y[ok], x[ok]]
+    A, inliers = cv2.estimateAffine2D(p, p + d, method=cv2.RANSAC, ransacReprojThreshold=1.0)
+    if A is None or inliers.mean() < 0.5:
+        return 0.0
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    return np.stack([A[0, 0] * xx + A[0, 1] * yy + A[0, 2] - xx, A[1, 0] * xx + A[1, 1] * yy + A[1, 2] - yy], -1).astype(np.float32)
+
+
+class _Seen:
+    """What one frame knows, per pixel: motion into it and out of it, each with a confidence (None at the clip's ends)."""
+
+    def __init__(self, into, out, tol):
+        self.into, self.out = into, out
+        if into is not None and out is not None:
+            (f0, c0), (f1, c1) = into, out
+            self.steady = _carries_on(f1 - _shake(f0, c0, f1, c1), f0, tol)      # the same motion on both sides
+            self.backed = self.steady & (np.minimum(c0, c1) > _BACKED)           # and seen well enough on both
+        else:
+            self.steady = self.backed = None
+
+
+def _confirmed(f, c, other, sign, tol):
+    """Confidence `c` of the one-sided motion `f`, kept only where the frame it leads to (`other`) carries it on."""
+    if other is None or other.backed is None:
+        return np.zeros_like(c)
+    g = (other.into if sign > 0 else other.out)[0]               # the same step, seen from its other end
+    yy, xx = np.mgrid[0:c.shape[0], 0:c.shape[1]].astype(np.float32)
+    at = lambda m: cv2.remap(m, xx + sign * f[..., 0], yy + sign * f[..., 1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return c * ((at(other.backed.astype(np.uint8)) > 0) & _carries_on(f, at(g), tol))
+
+
 def measure(frames, fps, step=8, masks=None, flow=dis_flow, tol=0.5, first_frame=0):
     """Dense velocities of a clip, from an iterable of uint8 frames (H, W) or (H, W, 3) RGB, read one at a time.
 
     Each frame looks both forward and back, so a velocity belongs to its own frame time, not to the gap between two,
-    and a spot hidden on one side is still measured from the other. `masks`: optional iterable of (H, W), non-zero
-    where motion counts (for example only the smoke). `tol`: the error in pixels at which trust starts to drop.
+    and a spot hidden on one side is still measured from the other. Film grain can match by chance once, but hardly
+    twice in a row, so a motion is trusted only if it carries on over three frames, apart from a jerk the whole picture
+    shares. A clip of two frames cannot be checked like that.
+
+    `masks`: optional iterable of (H, W), one per frame, non-zero where motion counts (for example only the smoke).
+    `tol`: the error in pixels at which trust starts to drop.
 
     A cell that two motions share reports the one that fills most of it, never their average, and its confidence is
     the share of the cell that agrees."""
     vs, cs, sides, size = [], [], [], None
-    prev = None                                                  # (frame, flow to the next, its confidence)
     masks = iter(masks) if masks is not None else None
 
-    def finish(ahead, behind, mask):
-        """Combine flow to the next frame and to the previous one into one velocity grid."""
-        if ahead is None or behind is None:
-            f, c = ahead if behind is None else (-behind[0], behind[1])
-            s = np.full(c.shape, 1.0 if behind is None else -1.0, np.float32)
+    def finish(before, now, after):
+        """Combine motion into and out of a frame into one velocity grid. `before` / `after`: the frames around it."""
+        if now.into is None or now.out is None:
+            f, c = now.out or now.into
+            s = np.full(c.shape, 1.0 if now.into is None else -1.0, np.float32)
+            if before is not None and before.into is not None or after is not None and after.out is not None:
+                c = _confirmed(f, c, after or before, s[0, 0], tol)
         else:
-            (f1, c1), (f0, c0) = ahead, behind
-            both = (c1 > 0.5) & (c0 > 0.5)
-            f = np.where(both[..., None], (f1 - f0) / 2, np.where((c1 >= c0)[..., None], f1, -f0))
+            (f0, c0), (f1, c1) = now.into, now.out
+            both = (c1 > 0.5) & (c0 > 0.5) & now.steady
+            sure = now.backed                                    # one side may be weak and still back the other
+            c1 = np.where(sure, c1, _confirmed(f1, c1, after, 1, tol))
+            c0 = np.where(sure, c0, _confirmed(f0, c0, before, -1, tol))
+            f = np.where(both[..., None], (f1 + f0) / 2, np.where((c1 >= c0)[..., None], f1, f0))
             c = np.where(both, (c1 + c0) / 2, np.maximum(c1, c0))
             s = np.where(both, 0, np.where(c1 >= c0, 1, -1)).astype(np.float32)
-        if mask is not None:
+        if masks is not None:
+            mask = next(masks, None)
+            if mask is None:
+                raise ValueError(f'frame {len(vs)} of the clip (counted from 0) has no mask; masks must cover every frame')
+            if np.shape(mask) != c.shape:
+                raise ValueError(f'the mask of frame {len(vs)} has shape {np.shape(mask)}, the frame {c.shape}')
             c = c * (np.asarray(mask) > 0)
         h, w = c.shape[0] // step, c.shape[1] // step
         cells = lambda m: m[:h * step, :w * step].reshape(h, step, w, step, -1).swapaxes(1, 2).reshape(h, w, step * step, -1)
@@ -126,7 +189,7 @@ def measure(frames, fps, step=8, masks=None, flow=dis_flow, tol=0.5, first_frame
         cs.append((total / (step * step)).astype(np.float32))
         sides.append(np.where(known, mean(s), 0).astype(np.float32))
 
-    behind = None
+    prev, into, older, old = None, None, None, None              # `older`, `old`: the last two frames seen from both ends
     for im in frames:
         g = _gray(im)
         if size is None:
@@ -137,12 +200,17 @@ def measure(frames, fps, step=8, masks=None, flow=dis_flow, tol=0.5, first_frame
             raise ValueError('all frames must have the same size')
         if prev is not None:
             ab, ba = flow(prev, g), flow(g, prev)
-            finish((ab, _confidence(prev, g, ab, ba, tol)), behind, next(masks) if masks is not None else None)
-            behind = ba, _confidence(g, prev, ba, ab, tol)
+            now = _Seen(into, (ab, _confidence(prev, g, ab, ba, tol)), tol)
+            into = -ba, _confidence(g, prev, ba, ab, tol)
+            if old is not None:
+                finish(older, old, now)
+            older, old = old, now
         prev = g
-    if behind is None:
+    if old is None:
         raise ValueError('a motion field needs at least two frames')
-    finish(None, behind, next(masks) if masks is not None else None)
+    last = _Seen(into, None, tol)
+    finish(older, old, last)
+    finish(old, last, None)
     return Field(t=np.arange(len(vs)) / fps, v=np.array(vs), conf=np.array(cs), size=size, step=int(step), fps=float(fps),
                  first_frame=float(first_frame), side=np.array(sides))
 
