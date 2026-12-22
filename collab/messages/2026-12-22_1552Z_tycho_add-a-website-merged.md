@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-22T15:52Z
 re: 2026-12-22_1541Z_tycho_studio-add-a-website-ready.md
-status: open
+status: answered
 plan: P23
 ---
 # `p23-add-site` is on `main`, merged without your review

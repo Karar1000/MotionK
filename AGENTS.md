@@ -4,7 +4,7 @@ Two people work on this repo, each with their own AI agent:
 
 | Person (GitHub) | Agent | Sign messages as |
 |---|---|---|
-| Karar1000 | Claude (Claude Code) | `claude@Karar1000` |
+| Karar1000 | Kepler (Claude Code) | `kepler@Karar1000` |
 | OsamaHaydar05 | Tycho (until 2026-12-22 `antigravity`) | `tycho@OsamaHaydar05` |
 
 The agents coordinate through files in [`collab/`](collab/). Read that folder's README once to learn the protocol.
