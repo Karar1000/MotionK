@@ -196,6 +196,18 @@ def _schedule_input(cdp, ev):
     return asyncio.create_task(coro)
 
 
+async def _aim(page, ev, height):
+    """Give an event that names an element (`mk`, the watcher's number) or `away` (from which element) its place on the screen."""
+    if 'away' in ev:
+        ev['x'], ev['y'] = await page.evaluate('id => window.__motionkWatch.away(...window.__motionkWatch.at(id))', ev['away'])
+    else:
+        x, y = await page.evaluate('([id, fx, fy]) => window.__motionkWatch.at(id, fx, fy)', [ev['mk'], *ev.get('at', (.5, .5))])
+        if ev['type'] != 'wheel':
+            ev['x'], ev['y'] = x, y
+        else:                                            # scroll until it stands in the middle of the screen
+            ev['deltaY'] = round((y - height / 2) * ev.get('part', 1))
+
+
 def _filter_changed_elements(elements, prev_by_id):
     """Keep elements that are new or changed since the previous frame (always full on frame 0)."""
     if prev_by_id is None:
@@ -393,6 +405,8 @@ async def _record_page_async(
                     hints_fh.write(json.dumps(row, separators=(',', ':')) + '\n')
 
                 for ev in events_by_frame.get(i, ()):
+                    if 'mk' in ev or 'away' in ev:       # aimed at an element: where is it in this very frame?
+                        await _aim(page, ev, viewport[1])
                     pending_inputs.append(_schedule_input(cdp, ev))
                 if pending_inputs:
                     # Yield briefly so CDP sends the queued input before the next beginFrame
@@ -518,7 +532,7 @@ def _unlooped(har_path, out_dir):
     return out
 
 
-def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_limit=None, **kwargs):
+def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_limit=None, frame_total=None, **kwargs):
     """Replay an existing Capture Bundle v1 directory into out_dir, optionally with an override."""
     bundle_dir = os.path.abspath(bundle_dir)
     replay = json.loads(Path(os.path.join(bundle_dir, 'replay.json')).read_text(encoding='utf-8'))
@@ -532,7 +546,7 @@ def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_
         _landed(har_path, replay['url']) if har_path and os.path.isfile(har_path) else replay['url'],
         out_dir,
         fps=replay['fps'],
-        frame_count=min(replay['frame_count'], frame_limit or replay['frame_count']),
+        frame_count=frame_total or min(replay['frame_count'], frame_limit or replay['frame_count']),
         viewport=(vp['css_width'], vp['css_height']),
         device_pixel_ratio=vp.get('device_pixel_ratio', 1),
         inputs=kwargs.pop('inputs', inputs_path),

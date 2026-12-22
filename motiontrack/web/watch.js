@@ -117,5 +117,15 @@
     head.appendChild(st);
     return { html: copy.outerHTML, last, mk: els.map(e => e.dataset && e.dataset.mk !== undefined ? +e.dataset.mk : null), names: names(), size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
   }
-  window.__motionkWatch = { read, still };
+  // where an element is right now, and the nearest spot around it where nothing reacts to the mouse
+  function at(id, fx = .5, fy = .5) { const r = els[id].getBoundingClientRect(); return [r.left + r.width * fx, r.top + r.height * fy]; }
+  function away(x, y) {
+    let best = null;
+    for (let i = 1; i < 24; i++) for (let j = 1; j < 16; j++) {
+      const px = innerWidth * i / 24, py = innerHeight * j / 16, e = document.elementFromPoint(px, py), d = Math.hypot(px - x, py - y);
+      if (e && getComputedStyle(e).cursor !== 'pointer' && !e.closest('a,button,[role=button],input,select,textarea') && d > 60 && (!best || d < best[0])) best = [d, px, py];
+    }
+    return best ? best.slice(1) : [innerWidth / 2, innerHeight - 2];
+  }
+  window.__motionkWatch = { read, still, at, away };
 })();

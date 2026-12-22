@@ -20,7 +20,7 @@ LAGS = (0, .05, .1, .15, .2, .3, .4, .6, .8, 1.2)                      # how far
 class Take:
     """One recording, as numbers over time."""
 
-    def __init__(self, bundle):
+    def __init__(self, bundle, pseudo=False):
         self.W = json.loads(Path(bundle, 'watch.json').read_text(encoding='utf-8'))
         man = json.loads(Path(bundle, 'manifest.json').read_text(encoding='utf-8'))
         self.dt, self.size = 1 / man['clock']['fps'], (man['viewport']['css_width'], man['viewport']['css_height'])
@@ -35,13 +35,14 @@ class Take:
                 raw.setdefault((id, p), [(0, before)]).append((i, v))
         self.ch = {}
         for (id, p), pts in raw.items():
-            if p in STEP or p[0] in '#:-' or p == 'will-change':
+            real = p.split('|')[-1]                                    # '::after|transform': a line under a link, mostly
+            if real in STEP or real[0] in '#-' or real == 'will-change' or (p[0] == ':' and not pseudo):
                 continue
-            split = [_numbers(_norm(p, v)) for _, v in pts]
-            if p == 'transform':
+            split = [_numbers(_norm(real, v)) for _, v in pts]
+            if real == 'transform':
                 split = [_to3d(*s) for s in split]
             if len({s[0] for s in split}) > 1 or not split[0][1]:
-                split = _padded(p, [v for _, v in pts])
+                split = _padded(real, [v for _, v in pts])
                 if split is None:
                     continue
             V, k = [], 0

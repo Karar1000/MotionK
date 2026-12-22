@@ -29,6 +29,10 @@ ROLES = r"""() => {
   // whole blocks below the first screen that hold nothing which already moves by itself
   const quiet = e => top(e) >= vh && !said.some(s => e.contains(s) || s.contains(e)) && (!m || !(e.contains(m) || m.contains(e))) && e.getBoundingClientRect().height > vh * .2;
   for (const e of all) if (quiet(e) && !quiet(e.parentElement)) out.blocks.push(name(e));
+  // what a mouse can click: solid buttons and plain links
+  const solid = e => { const s = getComputedStyle(e); return !/, 0\)$|transparent/.test(s.backgroundColor) || parseFloat(s.borderTopWidth) > 0; };
+  const click = all.filter(e => e.matches('a[href],button,[role=button]') && !e.querySelector('img,video,canvas') && e.innerText.trim());
+  out.buttons = click.filter(solid).map(name); out.links = click.filter(e => !solid(e)).map(name).map(n => out.buttons.length ? `${n}:not(${out.buttons.join(',')})` : n);
   // what follows the main picture, and the page's own strongest section colour with the text colour used on it
   const box = m && hold(m), next = []; for (let e = box && box.nextElementSibling; e; e = e.nextElementSibling) next.push(name(e)); out.next = next;
   const rgb = c => (c.match(/[\d.]+/g) || []).map(Number), chroma = c => c[3] === 0 ? -1 : Math.max(...c.slice(0, 3)) - Math.min(...c.slice(0, 3));

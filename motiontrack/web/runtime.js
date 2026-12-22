@@ -40,7 +40,42 @@
       all.forEach(e => { e.style.backgroundColor = on ? r.paper : ''; e.style.color = on ? r.ink : ''; });
     });
   }
-  for (const r of MOTION) if (r.on !== 'held' && r.on !== 'page colour') for (const box of r.together ? [null] : document.querySelectorAll(r.what)) {
+  // from wherever something is right now to where it should go, so that a quick mouse never makes it jump
+  const go = (e, to, t) => { const s = getComputedStyle(e), from = {}; for (const k in to) from[k] = s[k]; e.animate([from, to], { duration: t.seconds * 1000, delay: (t.delay ?? 0) * 1000, easing: ease(t.ease), fill: 'forwards' }); };
+  const mouse = matchMedia('(hover: hover)').matches;
+  for (const r of MOTION) if (r.on === 'hover') for (const e of document.querySelectorAll(r.what)) {
+    const s = getComputedStyle(e), text = e.textContent.trim(), steps = [];                 // steps: [element, state over it, state away from it, timing]
+    if (r.label && text) {                                                                   // the word rolls away and its copy rolls in
+      const mask = document.createElement('span'), a = document.createElement('span'), b = document.createElement('span'), up = r.label.in.shift < 0 ? 1 : -1, d = Math.abs(r.label.in.shift);
+      mask.style.cssText = 'position:relative;z-index:1;display:inline-block;overflow:hidden;vertical-align:top'; a.style.cssText = 'display:inline-block;position:relative'; b.style.cssText = `position:absolute;left:0;top:${up * d}%;white-space:nowrap`;
+      e.setAttribute('aria-label', text); mask.ariaHidden = 'true'; a.textContent = b.textContent = text; a.append(b); mask.append(a); e.textContent = ''; e.append(mask);
+      steps.push([a, { transform: `translateY(${-up * d}%)` }, { transform: 'translateY(0%)' }, r.label]);
+      if (r.copy) { b.style.transform = `scale(${r.copy.in.scale})`; steps.push([b, { transform: 'scale(1)' }, { transform: `scale(${r.copy.in.scale})` }, r.copy]); }
+      if (r.fill) b.style.color = s.backgroundColor;
+    }
+    if (r.fill) {                                                                            // the button's text colour floods in and the text takes the button's colour
+      const box = document.createElement('span'), f = document.createElement('span'), away = `translate(${r.fill.in.x * 101}%, ${r.fill.in.y * 101}%)`;
+      if (s.position === 'static') e.style.position = 'relative'; box.style.cssText = 'position:absolute;inset:0;overflow:hidden;border-radius:inherit'; f.style.cssText = `position:absolute;inset:0;background:${s.color};transform:${away}`;
+      f.style.borderRadius = `${r.fill.in.radius} ${r.fill.in.radius} 0 0`; box.append(f); e.prepend(box);
+      steps.push([f, { transform: 'translate(0%, 0%)', borderRadius: '0%' }, { transform: away, borderRadius: f.style.borderRadius }, r.fill]);
+    }
+    if (r.self) steps.push([e, { scale: r.self.in.scale.join(' ') }, { scale: '1 1' }, r.self]);
+    if (r.picture) steps.push([e, { scale: `${r.picture.in.scale[1]}` }, { scale: `${r.picture.in.scale[0]}` }, r.picture]);
+    for (const [k, css] of [['background-color', 'backgroundColor'], ['color', 'color'], ['opacity', 'opacity']]) if (r[k]) { const v = r[k].in.to; steps.push([e, { [css]: v.length > 1 ? `rgba(${v})` : v[0] }, { [css]: s[css] }, r[k]]); }
+    const on = () => steps.forEach(([x, a, , t]) => go(x, a, t.in)), off = () => steps.forEach(([x, , b, t]) => go(x, b, t.out ?? t.in));
+    if (mouse) { e.addEventListener('mouseenter', on); e.addEventListener('mouseleave', off); }
+    e.addEventListener('focus', () => e.matches(':focus-visible') && on()); e.addEventListener('blur', off);
+  }
+  // a dot that trails the mouse and grows over anything that can be clicked
+  for (const r of MOTION) if (r.on === 'pointer' && mouse) {
+    const dot = document.createElement('div'), ink = document.createElement('div'), [small, big] = r.size ?? [10, 10]; let shown = false;
+    dot.style.cssText = `position:fixed;left:0;top:0;z-index:99;pointer-events:none;opacity:0;${r.invert ? 'mix-blend-mode:difference' : ''}`; dot.ariaHidden = 'true';
+    ink.style.cssText = `width:${big}px;height:${big}px;margin:${-big / 2}px;border-radius:50%;background:${r.invert ? '#fff' : 'currentColor'};transform:scale(${small / big})`; dot.append(ink); document.body.append(dot);
+    addEventListener('mousemove', m => { const to = { transform: `translate(${m.clientX}px, ${m.clientY}px)` }; if (!shown) { shown = true; dot.style.opacity = 1; dot.style.transform = to.transform; } else go(dot, to, r); }, { passive: true });
+    let was = false; addEventListener('mouseover', m => { const is = !!m.target.closest('a[href],button,[role=button]'); if (is !== was) { was = is; go(ink, { transform: `scale(${is ? 1 : small / big})` }, r.over ?? r); } });
+    document.documentElement.addEventListener('mouseleave', () => { shown = false; dot.style.opacity = 0; });
+  }
+  for (const r of MOTION) if (!['held', 'page colour', 'hover', 'pointer'].includes(r.on)) for (const box of r.together ? [null] : document.querySelectorAll(r.what)) {
     const els = r.together ? [...document.querySelectorAll(r.what)] : r.split === 'words' ? words(box) : [box];
     if (r.on === 'load') play(els, r).forEach(a => a.play());
     if (r.on === 'view') {
