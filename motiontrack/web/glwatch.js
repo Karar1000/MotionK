@@ -32,6 +32,7 @@
   function watch(canvas, gl, kind) {
     const log = { canvas, kind, attrs: gl.getContextAttributes(), frames: [], now: [], gave: null, names: {}, w: canvas.width, h: canvas.height, first: [canvas.width, canvas.height] }, ids = new WeakMap();
     let n = 0;
+    const places = new Map();                  // a page may look a value up again every frame and get a new object: it is still the same value
     const id = o => { if (!ids.has(o)) ids.set(o, ++n); return ids.get(o); };
     const put = (...op) => { if (++ops > LIMIT.ops) throw new Error('more commands than we keep'); log.now.push(op); };
     const note = v => v === undefined ? null : v === null || typeof v !== 'object' ? v : ArrayBuffer.isView(v) || v instanceof ArrayBuffer ? (v.byteLength <= 256 && !(v instanceof DataView) && !(v instanceof ArrayBuffer) ? { t: v.constructor.name, v: [...v] } : { b: blob(v) }) : Array.isArray(v) ? { v: v.slice() } : { o: id(v) };
@@ -60,6 +61,10 @@
                 const at = gl.getActiveAttrib(a[0], i), where = gl.getAttribLocation(a[0], at.name);
                 if (where >= 0) put('bindAttribLocation', null, on, [args[0], where, at.name]);
               }
+            if (k === 'getUniformLocation' && r) {
+              const key = args[0].o + ' ' + a[1];
+              if (places.has(key)) ids.set(r, places.get(key)); else places.set(key, id(r));
+            }
             const back = r && typeof r === 'object' ? id(r) : null;
             if (k === 'getUniformLocation' && back) log.names[back] = a[1];
             if (k !== 'getUniformLocation' || back) put(name, back, on, args);
