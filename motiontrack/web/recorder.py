@@ -24,6 +24,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -227,6 +228,7 @@ async def _record_page_async(
     har_replay_path=None,
     override=None,
     notes='',
+    watch=False,
 ):
     out_dir = os.path.abspath(out_dir)
     frames_dir = os.path.join(out_dir, 'frames')
@@ -285,12 +287,27 @@ async def _record_page_async(
                 shutil.copyfile(har_replay_path, har_dest)
 
         cdp = await ctx.new_cdp_session(page)
+        if watch:
+            await ctx.add_init_script(path=os.path.join(HERE, 'watch.js'))
 
         if ov_spec and ov_spec['kind'] == 'html':
             html_text = Path(ov_spec['path']).read_text(encoding='utf-8')
             await page.set_content(html_text, wait_until='load')
         else:
-            await page.goto(url, wait_until='load')
+            if ov_spec and ov_spec['kind'] == 'document':
+                # our own page at the site's address, so its fonts and images still count as same-origin
+                doc = Path(ov_spec['path']).read_text(encoding='utf-8')
+                await page.route(lambda u: u.split('#')[0] == url.split('#')[0],
+                                 lambda r: r.fulfill(body=doc, content_type='text/html; charset=utf-8'))
+            ours = bool(ov_spec and ov_spec['kind'] == 'document')
+            try:
+                await page.goto(url, wait_until='domcontentloaded' if ours else 'load', timeout=20000)
+                if ours:                             # pictures, but not a video that was never recorded to its end
+                    await page.evaluate('''() => Promise.race([new Promise(r => setTimeout(r, 6000)), Promise.all(
+                        [...document.images].map(i => i.complete || new Promise(r => { i.onload = i.onerror = r; })).concat(
+                        [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))])''')
+            except PlaywrightTimeout:                # one stuck request (often a video) must not sink the run
+                await page.wait_for_selector('body', timeout=5000, state='attached')
 
         if wait_fonts:
             await page.evaluate('() => document.fonts ? document.fonts.ready : Promise.resolve()')
@@ -310,6 +327,7 @@ async def _record_page_async(
         hints_fh = open(os.path.join(out_dir, 'hints.jsonl'), 'w', encoding='utf-8') if collect_hints else None
         prev_elements = None
         pending_inputs = []
+        watched = []
 
         # Align frameTimeTicks to an exact integer-ms offset relative to the current timeline
         # so CSS/WAAPI animations never straddle Chromium's 0.1 ms timer quantization across runs.
@@ -348,6 +366,7 @@ async def _record_page_async(
                   }
                 }""", t_ms)
 
+                await page.evaluate('(t) => { if (window.__motionkSeek) window.__motionkSeek(t); }', t_ms)
                 res = await cdp.send('HeadlessExperimental.beginFrame', {
                     'frameTimeTicks': base_ticks + t_ms,
                     'interval': dt_ms,
@@ -367,6 +386,8 @@ async def _record_page_async(
                 with open(frame_path, 'wb') as img_fh:
                     img_fh.write(png_bytes)
 
+                if watch:
+                    watched.append(await page.evaluate('() => window.__motionkWatch.read()'))
                 if hints_fh is not None:
                     h = await page.evaluate(_HINTS_JS)
                     els = h['elements']
@@ -388,6 +409,10 @@ async def _record_page_async(
                     await asyncio.sleep(0.002)
                     # Prune completed input tasks
                     pending_inputs = [t for t in pending_inputs if not t.done()]
+            if watch:
+                still = await page.evaluate('() => window.__motionkWatch.still()')
+                Path(os.path.join(out_dir, 'still.html')).write_text('<!doctype html>\n' + still.pop('html'), encoding='utf-8')
+                Path(os.path.join(out_dir, 'watch.json')).write_text(json.dumps(dict(frames=watched, **still), separators=(',', ':')), encoding='utf-8')
         finally:
             for t in pending_inputs:
                 if not t.done():
@@ -472,7 +497,7 @@ def record_page(url, out_dir, **kwargs):
     return asyncio.run(_record_page_async(url, out_dir, **kwargs))
 
 
-def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True):
+def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_limit=None, **kwargs):
     """Replay an existing Capture Bundle v1 directory into out_dir, optionally with an override."""
     bundle_dir = os.path.abspath(bundle_dir)
     replay = json.loads(Path(os.path.join(bundle_dir, 'replay.json')).read_text(encoding='utf-8'))
@@ -486,10 +511,10 @@ def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True):
         replay['url'],
         out_dir,
         fps=replay['fps'],
-        frame_count=replay['frame_count'],
+        frame_count=min(replay['frame_count'], frame_limit or replay['frame_count']),
         viewport=(vp['css_width'], vp['css_height']),
         device_pixel_ratio=vp.get('device_pixel_ratio', 1),
-        inputs=inputs_path,
+        inputs=kwargs.pop('inputs', inputs_path),
         collect_hints=collect_hints,
         random_seed=replay.get('random_seed', 1),
         fixed_date=replay.get('fixed_date', '2026-01-01T00:00:00Z'),
@@ -498,6 +523,7 @@ def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True):
         record_har=False,
         har_replay_path=har_path,
         override=ov,
+        **kwargs,
     )
 
 

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import time
+from urllib.parse import urlparse
 
 import cv2
 
@@ -82,9 +83,12 @@ class Session:
         if self.meta is None:
             raise KeyError(f'no session {sid!r}; open_session creates one')
         self.log = os.path.join(self.dir, 'events.jsonl')
+        self.web = self.meta['source']['kind'] == 'web'
 
     @classmethod
     def create(cls, source, title=None, first=None, last=None, fps=None):
+        if re.match(r'https?://', source, re.I):
+            return cls._create_site(source, title)
         source = os.path.realpath(source) if '*' not in source else os.path.abspath(source)
         src, frames = _footage(source, first, last)
         if len(frames) < 2:
@@ -92,6 +96,24 @@ class Session:
         if fps:
             src['fps'] = float(fps)
         title = (title or os.path.splitext(os.path.basename(source.rstrip('/\\*')))[0] or 'Shot').strip()
+        s = cls._new(title, src, frames)
+        s.meta['H'], s.meta['W'] = s.image(frames[0]).shape[:2]
+        s.save()
+        return s
+
+    @classmethod
+    def _create_site(cls, url, title=None, size=(1440, 900)):
+        host = urlparse(url).hostname
+        if not host:
+            raise ValueError(f'not a web address: {url}')
+        src = dict(kind='web', url=url, fps=30, seconds=6.0, scroll=1500, start=1.6)
+        s = cls._new(title or host.removeprefix('www.'), src, list(range(180)))
+        s.meta['W'], s.meta['H'] = size
+        s.save()
+        return s
+
+    @classmethod
+    def _new(cls, title, src, frames):
         base = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:40] or 'shot'
         os.makedirs(sessions_root(), exist_ok=True)
         for k in range(1, 1000):
@@ -105,10 +127,10 @@ class Session:
         os.makedirs(os.path.join(d, 'takes'))
         meta = dict(id=sid, title=title, source=src, frames=frames, created=time.time())
         _write(os.path.join(d, 'session.json'), meta)
-        s = cls(sid)
-        s.meta['H'], s.meta['W'] = s.image(frames[0]).shape[:2]
-        _write(os.path.join(d, 'session.json'), s.meta)
-        return s
+        return cls(sid)
+
+    def save(self):
+        _write(os.path.join(self.dir, 'session.json'), self.meta)
 
     # ---- footage
     def image(self, frame):
@@ -122,6 +144,12 @@ class Session:
             cap.release()
         if img is None:
             raise OSError(f'could not read frame {frame}')
+        return img
+
+    def site_image(self, take, which, frame):
+        img = cv2.imread(os.path.join(self.dir, take['folder'], which, f'{int(frame)}.jpg'))
+        if img is None:
+            raise KeyError(f'no frame {frame}')
         return img
 
     def grays(self):
@@ -250,5 +278,5 @@ class Session:
         n = n or (self.takes() or [None])[-1]
         got = _read(os.path.join(self.dir, 'takes', f'{int(n)}.json')) if n else None
         if got is None:
-            raise KeyError('no result yet: run track_camera first' if n is None else f'no take {n}')
+            raise KeyError('no result yet: run ' + ('recreate_site' if self.web else 'track_camera') + ' first' if n is None else f'no take {n}')
         return got

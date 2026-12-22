@@ -40,6 +40,11 @@ aside{border-left:1px solid var(--line);display:grid;grid-template-rows:auto min
 #ask p{font-size:16px;line-height:1.35}#ask .o{display:flex;flex-wrap:wrap;gap:6px}
 #ask .o button:first-child,.main{background:var(--text);color:#111;border-color:var(--text)}
 form{display:flex;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}form input{flex:1;min-width:0}
+body.site .cam,body:not(.site) .site{display:none}
+body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.4fr) minmax(0,1fr) auto auto}
+#moves{overflow:auto;border-bottom:1px solid var(--line);padding:6px 8px}
+#moves button{display:block;width:100%;text-align:left;border-color:transparent;padding:7px 8px;overflow-wrap:anywhere}#moves button:hover{background:#242424}
+#moves button.on{background:#2b2b2b}#moves small{display:block;font-size:13px;color:var(--dim)}
 @media(max-width:860px){body{overflow:auto}main{grid-template-columns:1fr}#left{height:78vh}aside{border-left:0;border-top:1px solid var(--line);grid-template-rows:auto auto auto auto}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style>
@@ -54,17 +59,22 @@ form{display:flex;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}for
     <div id="stage"><canvas id="view" aria-label="Footage with the tracking drawn on it"></canvas><div id="pop" hidden></div></div>
     <div id="bar">
       <button id="play" aria-label="Play or pause">Play</button>
-      <button class="t on" data-t="stick" title="Shortcut: 1">Test point</button>
-      <button class="t" data-t="ignore" title="Shortcut: 2">Ignore area</button>
-      <button class="t" data-t="note" title="Shortcut: 3">Note</button>
+      <button class="t cam on" data-t="stick" title="Shortcut: 1">Test point</button>
+      <button class="t cam" data-t="ignore" title="Shortcut: 2">Ignore area</button>
+      <button class="t cam" data-t="note" title="Shortcut: 3">Note</button>
+      <button class="t site on" data-m="both" title="Shortcut: 1">Side by side</button>
+      <button class="t site" data-m="original" title="Shortcut: 2">Original</button>
+      <button class="t site" data-m="ours" title="Shortcut: 3">Ours</button>
+      <button class="t site" data-m="diff" title="Shortcut: 4">Difference</button>
       <span id="hint"></span>
-      <button class="t on" id="dots" aria-pressed="true">Points</button>
+      <button class="t cam on" id="dots" aria-pressed="true">Points</button>
       <span id="num"></span>
     </div>
     <canvas id="time" aria-label="Timeline"></canvas>
   </div>
   <aside>
     <div id="facts"></div>
+    <div id="moves" class="site"></div>
     <div id="log" aria-live="polite"></div>
     <div id="ask" hidden></div>
     <form id="say"><input id="text" placeholder="Tell the agent something" aria-label="Message to the agent" autocomplete="off"><button>Send</button></form>
@@ -74,10 +84,12 @@ form{display:flex;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}for
 const $=q=>document.querySelector(q), el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e}
 const view=$('#view'), time=$('#time'), pop=$('#pop')
 let sid=null, S=null, take=null, events=[], imgs=[], i=0, tool='stick', dots=true, playing=false, marks=[], drag=null, showTake=0, gen=0
+let web=false, ours=[], mode='both', sel=[], boxAt={}
+const SITE='Click anything that moves to see how, or to say what is wrong.'
 const HINT={stick:'Click something in the shot. The mark should stay glued to it when it plays.',ignore:'Drag a box over anything that moves by itself.',note:'Click a spot to write a note about it.'}
 const get=async p=>{const r=await fetch(p);const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 const send=async d=>{const r=await fetch(`/api/s/${sid}/event`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});const j=await r.json();if(!r.ok){flash(j.error);throw Error(j.error)}poll();return j}
-const flash=t=>{$('#hint').textContent=t;setTimeout(()=>$('#hint').textContent=HINT[tool],4000)}
+const flash=t=>{$('#hint').textContent=t;setTimeout(()=>$('#hint').textContent=web?SITE:HINT[tool],4000)}
 
 // --- camera maths (same model as the solver: OpenCV world to camera, k1 k2 bend)
 const cam=(n,X)=>{const R=take.R[n],t=take.mode=='tripod'?[0,0,0]:take.t[n];return[0,3,6].map((r,k)=>R[r]*X[0]+R[r+1]*X[1]+R[r+2]*X[2]+t[k])}
@@ -110,8 +122,49 @@ function mark(p,c,a,b,n){const s=26*c[2]/take.f*(take.W/1920);const at=(u,v,w=0)
 // --- the picture
 let box={x:0,y:0,k:1}
 function fit(cv){const d=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!=Math.round(w*d)||cv.height!=Math.round(h*d)){cv.width=Math.round(w*d);cv.height=Math.round(h*d)}const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return[g,w,h]}
+// --- websites: original and ours, side by side
+function drawSite(){
+  const[g,w,h]=fit(view),{W,H}=S.meta,two=mode=='both',gap=12,wide=Math.min((w-gap)/2/W,(h-26)/H),tall=Math.min(w/W,(h-56)/2/H),pile=two&&tall>wide*1.1,k=two?(pile?tall:wide):Math.min(w/W,(h-26)/H)
+  const x=(w-(two&&!pile?2*W*k+gap:W*k))/2,y=26+(h-26-(pile?2*H*k+30:H*k))/2
+  box={k,x,y,two:two&&!pile?W*k+gap:0,pile:pile?H*k+30:0};g.font='500 13px Geist,system-ui'
+  if(!take){g.fillStyle='#96968f';g.textAlign='center';g.fillText(S.job?'Recording the site and rebuilding it. This takes a minute or two.':'Nothing recorded yet.',w/2,h/2);g.textAlign='left';$('#num').textContent='';return line()}
+  const put=(im,q,r=y)=>im&&im.complete&&im.naturalWidth&&g.drawImage(im,q,r,W*k,H*k),tag=(t,q,r=y)=>{g.fillStyle='#96968f';g.fillText(t,q+(q<8?8:0),r-9)}
+  if(two){put(imgs[i],x);put(ours[i],x+box.two,y+box.pile);tag('Original',x);tag('Ours',x+box.two,y+box.pile)}
+  else if(mode=='diff'){put(imgs[i],x);g.globalCompositeOperation='difference';put(ours[i],x);g.globalCompositeOperation='source-over';tag('Difference: black means identical',x)}
+  else{put((mode=='ours'?ours:imgs)[i],x);tag(mode=='ours'?'Ours':'Original',x)}
+  g.lineWidth=2;g.strokeStyle='#ffb938';for(const id of sel){const b=boxAt[id]&&boxAt[id][i];if(!b)continue;for(const[q,r]of two?[[x,y],[x+box.two,y+box.pile]]:[[x,y]]){g.save();g.beginPath();g.rect(q,r,W*k,H*k);g.clip();g.strokeRect(q+b[0]*k,r+b[1]*k,b[2]*k,b[3]*k);g.restore()}}
+  g.fillStyle='#ffb938';for(const e of events)if(e.type=='note'&&e.frame==S.meta.frames[i]){g.beginPath();g.arc(x+box.two+e.xy[0]*k,y+box.pile+e.xy[1]*k,5,0,7);g.fill()}
+  $('#num').textContent=`${(i/take.fps).toFixed(2)} s`;line()
+}
+const pick=p=>Object.keys(boxAt).filter(id=>{const b=boxAt[id][i];return b&&p[0]>=b[0]-3&&p[1]>=b[1]-3&&p[0]<=b[0]+b[2]+3&&p[1]<=b[1]+b[3]+3}).sort((a,b)=>boxAt[a][i][2]*boxAt[a][i][3]-boxAt[b][i][2]*boxAt[b][i][3])[0]
+const easing=e=>e==null?'copied point by point':e=='none'?'even speed':typeof e=='string'?e:`curve (${e.join(', ')})`
+const about=m=>`${m.what}, ${(m.ms??m.t1-m.t0)} ms, ${easing(m.ease)}`
+function lineSite(){
+  const[g,w,h]=fit(time);if(!take)return;const F=take.frames.length,L=64,ms=1000/take.fps,X=t=>L+(w-L-16)*t/((F-1)*ms);g.font='12px Geist,system-ui';g.textBaseline='middle'
+  const name=(t,y)=>{g.fillStyle='#96968f';g.fillText(t,16,y)};name('Scroll',20);name('Moves',88);name('Off',164)
+  const s=take.scroll,lo=Math.min(...s),span=Math.max(...s)-lo||1;g.strokeStyle='#74aeff';g.lineWidth=1.5;g.beginPath();s.forEach((v,n)=>g[n?'lineTo':'moveTo'](X(n*ms),32-(v-lo)/span*24));g.stroke()
+  const T=take.lanes,hh=Math.min(9,104/take.nlanes);take.moves.forEach((m,n)=>{g.fillStyle=sel.includes(String(m.id))?'#ffb938':m.ease==null?'#6d6d68':'#ececea';g.fillRect(X(m.t0),40+T[n]*hh,Math.max(2,X(m.t1)-X(m.t0)),Math.max(1,hh-1))})
+  const c=(w-L-16)/(F-1);take.off.forEach((v,n)=>{const q=Math.min(24,2+Math.sqrt(v)*7);g.fillStyle=v>1?'#ff8a3c':'#ffffff55';g.fillRect(X(n*ms)-c*.4,176-q,Math.max(1,c*.8),q)})
+  for(const e of events)if(e.who=='human'&&e.frame!=null){g.fillStyle='#ffb938';g.beginPath();g.arc(X(e.frame*ms),183,3,0,7);g.fill()}
+  g.strokeStyle='#fff';g.lineWidth=1;g.beginPath();g.moveTo(X(i*ms),4);g.lineTo(X(i*ms),h-4);g.stroke()
+}
+function readSite(){
+  const F=take.frames;S.meta.frames=F;const load=(w)=>F.map((f,n)=>{const m=new Image();m.onload=()=>n==i&&draw();m.src=`/api/s/${sid}/take/${take.take}/${w}/${f}`;return m});imgs=load('original');ours=load('ours')
+  boxAt={};for(const id in take.boxes){boxAt[id]={};for(const[f,...b]of take.boxes[id])boxAt[id][f]=b}
+  const ends=[];take.lanes=take.moves.map(m=>{let k=ends.findIndex(e=>e<=m.t0);if(k<0)k=ends.length;ends[k]=m.t1+30;return k});take.nlanes=ends.length||1;sel=[]
+  $('#moves').replaceChildren(...take.groups.map(q=>{const b=el('button',{onclick:()=>{sel=q.ids.map(String);document.querySelectorAll('#moves .on').forEach(o=>o.classList.remove('on'));b.classList.add('on');play(false);seek(Math.round((q.at+q.ms*.4)/1000*take.fps))}},q.names.join(', ')+(q.n>q.names.length?` and ${q.n-q.names.length} more`:''),el('small',{textContent:`${about(q)}${q.n>1?`, ${q.every} ms apart`:''}`}));return b}))
+}
+function clickSite(p){
+  if(!take)return;play(false);const id=pick(p);sel=id?[id]:[];draw();const t=i*1000/take.fps,mine=take.moves.filter(m=>m.id==id),now=mine.filter(m=>m.t0<=t&&m.t1>=t)
+  $('#hint').textContent=id?`${take.names[id]}: ${(now.length?now:mine).slice(0,2).map(about).join('; ')}`:'Nothing moves here.'
+  const q=el('input',{placeholder:'What is wrong here?'}),go=()=>q.value.trim()&&send({type:'note',frame:S.meta.frames[i],xy:p,text:q.value,...(id?{el:+id,take:take.take}:{})}).then(shut);q.onkeydown=k=>{if(k.key=='Enter')go();if(k.key=='Escape')shut()}
+  popup([p[0]+(where.right?box.two/box.k:0),p[1]+(where.low?box.pile/box.k:0)],q,el('button',{textContent:'Add',onclick:go}));q.focus({preventScroll:true})
+}
+const setMode=m=>{mode=m;document.querySelectorAll('[data-m]').forEach(b=>{b.classList.toggle('on',b.dataset.m==m);b.setAttribute('aria-pressed',b.dataset.m==m)});draw()}
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m))
+
 function draw(){
-  if(!S)return; const[g,w,h]=fit(view),{W,H}=S.meta,k=Math.min(w/W,h/H);box={k,x:(w-W*k)/2,y:(h-H*k)/2}
+  if(!S)return; if(web)return drawSite(); const[g,w,h]=fit(view),{W,H}=S.meta,k=Math.min(w/W,h/H);box={k,x:(w-W*k)/2,y:(h-H*k)/2}
   const im=imgs[i];g.translate(box.x,box.y);if(im&&im.complete&&im.naturalWidth)g.drawImage(im,0,0,W*k,H*k)
   const at=p=>[p[0]*k,p[1]*k], path=(ps,shut)=>{const q=ps.map(X=>solved(i)&&pix(cam(i,X)));if(q.some(v=>!v))return false;g.beginPath();q.forEach((v,j)=>g[j?'lineTo':'moveTo'](...at(v)));shut&&g.closePath();return true}
   if(take&&dots&&solved(i))for(const p of take.points){const j=p.at.indexOf(i);if(j<0)continue;const m=[p.uv[2*j],p.uv[2*j+1]],q=pix(cam(i,p.X));if(!q)continue
@@ -134,6 +187,7 @@ function curve(){
   curves={mv,tr}
 }
 function line(){
+  if(web)return lineSite()
   const[g,w,h]=fit(time),F=S.meta.frames.length,L=64,X=n=>L+(w-L-16)*n/(F-1),col=['#ff7f73','#7fd08a','#74aeff'];g.font='12px Geist,system-ui';g.textBaseline='middle'
   const row=(name,y,hh,cs)=>{g.fillStyle='#96968f';g.fillText(name,16,y+hh/2);if(!cs)return;const base=cs.map(c=>{const v=c.filter(x=>x!=null);return[Math.min(...v),Math.max(...v)]}),span=Math.max(...base.map(b=>b[1]-b[0]))||1
     cs.forEach((c,k)=>{if(!isFinite(base[k][0]))return;g.strokeStyle=col[k];g.lineWidth=1.5;g.beginPath();let on=false;c.forEach((v,n)=>{if(v==null){on=false;return}const yy=y+hh/2-((v-(base[k][0]+base[k][1])/2)/span)*(hh-6);g[on?'lineTo':'moveTo'](X(n),yy);on=true});g.stroke()})}
@@ -149,11 +203,11 @@ function play(on){playing=on;$('#play').textContent=on?'Pause':'Play';if(on){las
 function tick(t){if(!playing)return;const step=1000/(S.fps||24);if(t-last>=step){last=t-((t-last)%step);const F=S.meta.frames.length;if(marks.length){if(i+way<0||i+way>=F)way=-way;seek(i+way)}else seek((i+1)%F)}requestAnimationFrame(tick)}
 
 // --- pointing at things
-const where=e=>{const r=view.getBoundingClientRect();return[(e.clientX-r.left-box.x)/box.k,(e.clientY-r.top-box.y)/box.k]}
+const where=e=>{const r=view.getBoundingClientRect();let x=e.clientX-r.left-box.x;where.right=box.two&&x>=box.two;if(where.right)x-=box.two;let y=e.clientY-r.top-box.y;where.low=box.pile&&y>=box.pile-26;if(where.low)y-=box.pile;return[x/box.k,y/box.k]}
 const inside=p=>S&&p[0]>=0&&p[1]>=0&&p[0]<=S.meta.W&&p[1]<=S.meta.H
 function popup(p,...c){pop.replaceChildren(...c);pop.hidden=false;if(!p){pop.style.left='50%';pop.style.top=$('#stage').clientHeight-76+'px';return}const w=$('#stage').clientWidth;pop.style.left=Math.min(w-170,Math.max(170,box.x+p[0]*box.k))+'px';pop.style.top=Math.min($('#stage').clientHeight-70,box.y+p[1]*box.k+10)+'px'}
 const shut=()=>{pop.hidden=true;marks=[];draw()}
-view.onpointerdown=e=>{const p=where(e);if(!inside(p))return;pop.hidden=true
+view.onpointerdown=e=>{const p=where(e);if(!inside(p))return;pop.hidden=true;if(web)return clickSite(p)
   if(tool=='ignore'){play(false);drag={p,b:null};view.setPointerCapture(e.pointerId)}
   else if(tool=='note'){play(false);const t=el('input',{placeholder:'What is wrong here?'}),go=()=>t.value.trim()&&send({type:'note',frame:S.meta.frames[i],xy:p,text:t.value}).then(shut);t.onkeydown=k=>{if(k.key=='Enter')go();if(k.key=='Escape')shut()};popup(p,t,el('button',{textContent:'Add',onclick:go}));t.focus()}
   else{if(!take)return flash('There is nothing to test yet: the camera is not solved.');if(!solved(i))return flash('No camera on this frame. Pick another one.')
@@ -163,18 +217,18 @@ view.onpointermove=e=>{if(!drag)return;const p=where(e);drag.b=[Math.min(p[0],dr
 view.onpointerup=()=>{const d=drag;drag=null;if(d&&d.b&&d.b[2]-d.b[0]>6&&d.b[3]-d.b[1]>6)send({type:'ignore',frame:S.meta.frames[i],box:d.b});draw()}
 let scrub=false;const tl=e=>{const r=time.getBoundingClientRect();seek(Math.round((e.clientX-r.left-64)/(r.width-80)*(S.meta.frames.length-1)))}
 time.onpointerdown=e=>{if(!S)return;play(false);scrub=true;time.setPointerCapture(e.pointerId);tl(e)};time.onpointermove=e=>scrub&&tl(e);time.onpointerup=()=>scrub=false
-const pickTool=t=>{tool=t;document.querySelectorAll('[data-t]').forEach(b=>{b.classList.toggle('on',b.dataset.t==t);b.setAttribute('aria-pressed',b.dataset.t==t)});$('#hint').textContent=HINT[t];shut();view.style.cursor=t=='ignore'?'crosshair':'pointer'}
+const pickTool=t=>{tool=t;document.querySelectorAll('[data-t]').forEach(b=>{b.classList.toggle('on',b.dataset.t==t);b.setAttribute('aria-pressed',b.dataset.t==t)});$('#hint').textContent=web?SITE:HINT[t];shut();view.style.cursor=t=='ignore'?'crosshair':'pointer'}
 document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>pickTool(b.dataset.t))
 $('#play').onclick=()=>S&&play(!playing);$('#dots').onclick=e=>{dots=!dots;e.target.classList.toggle('on',dots);e.target.setAttribute('aria-pressed',dots);draw()}
-onkeydown=e=>{if(!S||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;const k=e.key;if(k==' '){if(e.target.tagName=='BUTTON')return;e.preventDefault();play(!playing)}else if(k=='ArrowLeft'){play(false);seek(i-1)}else if(k=='ArrowRight'){play(false);seek(i+1)}else if('123'.includes(k))pickTool(['stick','ignore','note'][k-1]);else if(k=='Escape')shut()}
+onkeydown=e=>{if(!S||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;const k=e.key;if(k==' '){if(e.target.tagName=='BUTTON')return;e.preventDefault();play(!playing)}else if(k=='ArrowLeft'){play(false);seek(i-1)}else if(k=='ArrowRight'){play(false);seek(i+1)}else if(web&&'1234'.includes(k))setMode(['both','original','ours','diff'][k-1]);else if('123'.includes(k))pickTool(['stick','ignore','note'][k-1]);else if(k=='Escape')shut()}
 $('#say').onsubmit=e=>{e.preventDefault();const t=$('#text').value.trim();if(!t||!sid)return;const q=S.question;$('#text').value='';send(q?{type:'answer',to:q.id,text:t}:{type:'say',text:t})}
 
 // --- the side panel
 function words(e){
-  switch(e.type){case'say':return e.text;case'ask':return e.text;case'answer':return e.text||e.option;case'note':return`Frame ${e.frame}: ${e.text}`
+  switch(e.type){case'say':return e.text;case'ask':return e.text;case'answer':return e.text||e.option;case'note':return web?`${e.element||'Here'}, at ${(e.frame/S.fps).toFixed(2)} s: ${e.text}`:`Frame ${e.frame}: ${e.text}`
   case'ignore':return`Ignore this area (from frame ${e.frame})`;case'unignore':return'Use that area again';case'lens':return e.mm?`The lens is ${e.mm} mm`:'I do not know the lens'
   case'check':return e.verdict=='sticks'?`It sticks (frame ${e.frame})`:`It slides (frame ${e.frame})`;case'approve':return`Take ${e.take} is good`
-  case'result':return`Take ${e.take} is ready: ${e.lens_mm} mm lens, ${e.frames_solved} frames, ${e.error_px} px off on average.`;case'failed':return`That did not work. ${e.text}`;case'export':return`Exported take ${e.take} as ${e.path.split(/[\\/]/).pop()}`}
+  case'result':return e.kind=='web'?`Take ${e.take} is ready. ${e.moving} things move. A typical frame is ${e.off_percent<.01?'under 0.01':e.off_percent}% off, the worst ${e.worst_percent}%.`:`Take ${e.take} is ready: ${e.lens_mm} mm lens, ${e.frames_solved} frames, ${e.error_px} px off on average.`;case'failed':return`That did not work. ${e.text}`;case'export':return`Exported take ${e.take} as ${e.path.split(/[\\/]/).pop()}`}
 }
 function side(){
   const L=$('#log'),down=L.scrollHeight-L.scrollTop-L.clientHeight<60;L.replaceChildren(...events.filter(e=>e.type!='progress'&&!(S.question&&S.question.id==e.id)).map(e=>{const d=el('div',{className:e.who});d.append(words(e)||'');if(e.who=='agent'&&e.frame!=null)d.append(' ',el('button',{className:'go',textContent:`Show frame ${e.frame}`,onclick:()=>goto(e.frame)}));return d}));if(down)L.scrollTop=L.scrollHeight
@@ -187,31 +241,34 @@ function side(){
 function facts(){
   const F=$('#facts');if(F.contains(document.activeElement)&&document.activeElement.tagName=='INPUT')return
   const row=(a,...b)=>el('div',{className:'r'},el('span',{textContent:a}),...b),B=t=>el('b',{textContent:t}),out=[]
+  const good=()=>{const ok=S.steer.approved_take==take.take;return el('button',{className:ok?'':'main',disabled:ok,textContent:ok?`Take ${take.take} approved`:`Approve take ${take.take}`,onclick:()=>send({type:'approve',take:take.take})})}
+  if(web){if(take)out.push(row('Off from the original',B(`${take.off_median<.01?'Under 0.01':take.off_median}% on a typical frame`)),row('Worst frame',el('button',{textContent:`${take.off_worst}%, show it`,onclick:()=>goto(take.worst_frame)})),row('Clean curves',B(`${take.clean} of ${take.moves.length} moves`)),...(take.checked<95?[row('Not compared',B(`${Math.round(100-take.checked)}%, video or canvas`))]:[]),good());return F.replaceChildren(...out)}
   if(take){out.push(row('Camera',B(take.mode=='tripod'?'On a tripod':'Moving')),row('Fit',B(`${take.median_px} px off, ${take.solved} of ${take.frames.length} frames`)))}
   const lens=el('input',{type:'number',min:4,max:2000,step:'any',style:'width:92px',ariaLabel:'Lens in mm',placeholder:take?take.lens_mm:'mm',value:S.steer.lens_mm??''});lens.onchange=()=>{const v=lens.value;lens.blur();send({type:'lens',mm:v||null})}
   out.push(row('Lens',el('b',{textContent:S.steer.lens_mm?'You set it':take?(take.lens_source=='measured'?'Measured':take.lens_source=='given'?'Given':`Not sure${take.lens_rivals_mm.length?`, maybe ${take.lens_rivals_mm.join(' or ')}`:''}`):'Not solved yet'}),el('label',{},lens,' mm')))
   S.steer.ignore.forEach((b,n)=>out.push(row(`Ignored area ${n+1}`,el('button',{textContent:'Use it again',onclick:()=>send({type:'unignore',target:b.id})}))))
-  if(take){const ok=S.steer.approved_take==take.take;out.push(el('button',{className:ok?'':'main',disabled:ok,textContent:ok?`Take ${take.take} approved`:`Approve take ${take.take}`,onclick:()=>send({type:'approve',take:take.take})}))}
+  if(take)out.push(good())
   F.replaceChildren(...out)
 }
-async function loadTake(n){const g=gen,t=await get(`/api/s/${sid}/take/${n}`);if(g!=gen)return;take=t;showTake=n;marks=[];pop.hidden=true;curve();draw();side()}
+async function loadTake(n){const g=gen,t=await get(`/api/s/${sid}/take/${n}`);if(g!=gen)return;take=t;showTake=n;marks=[];pop.hidden=true;web?readSite():curve();draw();side()}
 $('#takes').onchange=e=>loadTake(+e.target.value)
 
 let busy=false
 async function poll(){
   if(!sid||busy)return;busy=true;const g=gen
   try{const d=await get(`/api/s/${sid}?after=${events.length}`);if(g!=gen)return
-    const first=!S,more=d.events.length,was=S&&JSON.stringify([S.steer,S.job,S.listening,S.question&&S.question.id]);events.push(...d.events);S=d
-    if(first){document.title=`${d.meta.title} · MotionK`;imgs=d.meta.frames.map((f,n)=>{const m=new Image();m.onload=()=>n==i&&draw();m.src=`/api/s/${sid}/frame/${f}`;return m})}
+    const first=!S,more=d.events.length,was=S&&JSON.stringify([S.steer,S.job,S.listening,S.question&&S.question.id]);events.push(...d.events);S=d;if(take&&web)d.meta.frames=take.frames
+    if(first){web=d.meta.web;document.body.classList.toggle('site',web);$('#hint').textContent=web?SITE:HINT[tool];$('#moves').replaceChildren();view.setAttribute('aria-label',web?'The original site and our version':'Footage with the tracking drawn on it')}
+    if(first){document.title=`${d.meta.title} · MotionK`;if(!web)imgs=d.meta.frames.map((f,n)=>{const m=new Image();m.onload=()=>n==i&&draw();m.src=`/api/s/${sid}/frame/${f}`;return m})}
     const newest=d.takes[d.takes.length-1];if(newest&&(first||newest!=$('#takes').dataset.n)){const T=$('#takes');T.dataset.n=newest;T.replaceChildren(...d.takes.map(n=>el('option',{value:n,textContent:`Take ${n}`})));T.value=newest;await loadTake(newest)}
     $('#takes').hidden=!d.takes.length
     if(first||more||was!=JSON.stringify([S.steer,S.job,S.listening,S.question&&S.question.id])){side();draw()}
   }catch(e){if(g==gen){$('#state').className='';$('#state').lastChild.textContent=`Lost contact with MotionK (${e.message})`}}finally{busy=false}
 }
-async function open(id){gen++;play(false);sid=id;S=take=curves=null;events=[];imgs=[];marks=[];i=0;busy=false;pop.hidden=true;$('#takes').dataset.n='';$('#ask').dataset.q='x';location.hash=id;$('#pick').value=id;await poll()}
+async function open(id){gen++;play(false);sid=id;S=take=curves=null;events=[];imgs=[];ours=[];sel=[];boxAt={};marks=[];i=0;busy=false;pop.hidden=true;$('#takes').dataset.n='';$('#ask').dataset.q='x';location.hash=id;$('#pick').value=id;await poll()}
 async function start(){
   const list=await get('/api/sessions'),P=$('#pick');P.replaceChildren(...list.map(s=>el('option',{value:s.id,textContent:s.title})));P.onchange=()=>open(P.value)
-  const want=location.hash.slice(1);if(list.length)open(list.some(s=>s.id==want)?want:list[0].id);else{$('#state').lastChild.textContent='No sessions yet. Ask your agent to open a clip in MotionK.';P.hidden=$('#takes').hidden=true}
+  const want=location.hash.slice(1);if(list.length)open(list.some(s=>s.id==want)?want:list[0].id);else{$('#state').lastChild.textContent='No sessions yet. Ask your agent to open a clip or a website in MotionK.';P.hidden=$('#takes').hidden=true}
 }
 onhashchange=()=>{const h=location.hash.slice(1);if(h&&h!=sid)start()}
 new ResizeObserver(()=>S&&draw()).observe($('#stage'));pickTool('stick');start();setInterval(poll,700)

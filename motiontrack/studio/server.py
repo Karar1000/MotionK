@@ -15,8 +15,9 @@ PORT = int(os.environ.get('MOTIONK_STUDIO_PORT') or 8767)
 HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui.html')
 
 
-def alive(pid):
-    """Is this process running? (os.kill(pid, 0) sends Ctrl+C on Windows, so it cannot be used there.)"""
+def alive(pid, since=None):
+    """Is this process running? (os.kill(pid, 0) sends Ctrl+C on Windows, so it cannot be used there.)
+    since: when we started it. Windows soon gives a finished job's number to some other program."""
     if not pid:
         return False
     if os.name != 'nt':
@@ -32,14 +33,16 @@ def alive(pid):
         return False
     code = ctypes.c_ulong()
     k.GetExitCodeProcess(h, ctypes.byref(code))
+    t = (ctypes.c_ulonglong * 4)()
+    k.GetProcessTimes(h, *(ctypes.byref(t, 8 * n) for n in range(4)))
     k.CloseHandle(h)
-    return code.value == 259
+    return code.value == 259 and (since is None or t[0] / 1e7 - 11644473600 < since + 1)
 
 
 def running(s):
     """The session's job, if one is still at work."""
     job = _read(os.path.join(s.dir, 'job.json'))
-    return job if job and alive(job['pid']) else None
+    return job if job and alive(job['pid'], job.get('started')) else None
 
 
 def listening(s):
@@ -67,6 +70,8 @@ def human_event(s, d):
         if d.get('verdict') not in ('sticks', 'slides'):
             raise ValueError('verdict must be sticks or slides')
         out['verdict'] = d['verdict']
+    if kind == 'note' and s.web and d.get('el') is not None:      # say which element, not only where
+        out['element'] = s.take(d.get('take'))['names'][str(int(d['el']))]
     if kind in ('check', 'approve'):
         out['take'] = int(d['take'])
         s.take(out['take'])
@@ -138,6 +143,14 @@ class Handler(BaseHTTPRequestHandler):
                     if m:
                         got.append(dict(id=sid, title=m['title'], created=m['created']))
                 return self._send(sorted(got, key=lambda g: -g['created']))
+            m = re.fullmatch(r'/api/s/([a-z0-9-]+)/take/(\d+)/(original|ours)/(\d+)', u.path)
+            if m:
+                s = Session(m[1])
+                path = os.path.join(s.dir, s.take(int(m[2]))['folder'], m[3], f'{int(m[4])}.jpg')
+                if not os.path.isfile(path):
+                    return self._send({'error': 'no such frame'}, code=404)
+                with open(path, 'rb') as f:
+                    return self._send(f.read(), 'image/jpeg', cache='max-age=86400')
             m = re.fullmatch(r'/api/s/([a-z0-9-]+)(?:/(take|frame)/(\d+))?', u.path)
             if not m:
                 return self._send({'error': 'not found'}, code=404)
@@ -148,6 +161,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(s.take(int(m[3])))
             ev, after = s.events(), int(parse_qs(u.query).get('after', ['0'])[0])
             meta = {k: s.meta[k] for k in ('id', 'title', 'frames', 'W', 'H')}
+            meta['web'] = s.web
             return self._send(dict(meta=meta, fps=s.meta['source']['fps'], events=ev[after:], takes=s.takes(),
                                    steer=s.steer(ev), question=s.question(ev), job=bool(running(s)),
                                    listening=listening(s)))

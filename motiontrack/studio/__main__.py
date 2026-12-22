@@ -1,6 +1,7 @@
 """python -m motiontrack.studio clip.mp4        open the page on a clip and track its camera
+python -m motiontrack.studio https://site.com  the same for a website: record it and recreate its motion
 python -m motiontrack.studio serve             only the page
-python -m motiontrack.studio track SESSION     only the job (what the agent's track_camera starts)"""
+python -m motiontrack.studio track|recreate SESSION   only the job (what the agent's tools start)"""
 import argparse
 import sys
 import traceback
@@ -9,7 +10,7 @@ import webbrowser
 
 def main():
     argv = sys.argv[1:]
-    if argv and argv[0] not in ('serve', 'track', 'open', '-h', '--help'):
+    if argv and argv[0] not in ('serve', 'track', 'recreate', 'open', '-h', '--help'):
         argv.insert(0, 'open')
     ap = argparse.ArgumentParser(prog='python -m motiontrack.studio', description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -27,6 +28,11 @@ def main():
     p = sub.add_parser('track')
     p.add_argument('session')
     p.add_argument('--lens-mm', type=float)
+    p = sub.add_parser('recreate')
+    p.add_argument('session')
+    p.add_argument('--seconds', type=float)
+    p.add_argument('--scroll', type=int)
+    p.add_argument('--start', type=float)
     o = ap.parse_args(argv)
     from . import server
     from .store import Session
@@ -42,9 +48,12 @@ def main():
             webbrowser.open(url)
     else:
         s = Session(o.session)
-    from .camera import run, verdict
+    from . import camera, site
     try:
-        print(verdict(run(s, o.lens_mm)), flush=True)
+        if s.web:
+            print(site.verdict(site.run(s, *(getattr(o, k, None) for k in ('seconds', 'scroll', 'start')))), flush=True)
+        else:
+            print(camera.verdict(camera.run(s, o.lens_mm)), flush=True)
     except Exception as e:
         traceback.print_exc()
         s.add('motionk', 'failed', text=f'{type(e).__name__}: {e}')

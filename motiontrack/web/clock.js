@@ -29,6 +29,11 @@
     performance.now = function () { return nowMs; };
   }
 
+  // In a browser the time a frame callback gets and performance.now() share one origin, and pages subtract one from
+  // the other. The stepped compositor passes its own ticks instead, so hand out the frame clock.
+  const origRAF = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = function (fn) { return origRAF(function () { return fn(nowMs); }); };
+
   // Freeze Date.now() and new Date() (no-arg) to fixedDateMs + nowMs
   const OrigDate = window.Date;
   function FixedDate(...args) {
