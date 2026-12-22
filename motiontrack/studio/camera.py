@@ -57,7 +57,7 @@ def doubts(take):
     out = []
     if take['follow_pct'] < 85:
         out.append(f"{100 - take['follow_pct']}% of the points do not follow this camera. Fine if people or things move in the shot. "
-                   'If nothing does, the camera is wrong.')
+                   'If nothing does, the camera is probably wrong.')
     if take['bend_pct'] > 1.5 and take['lens_mm'] > 60 and take['lens_source'] != 'given':
         out.append(f"A {take['lens_mm']:g} mm lens that bends the picture this much is unlikely. Type in the real lens if you know it.")
     return out
@@ -65,7 +65,7 @@ def doubts(take):
 
 def verdict(take):
     """Short plain facts for the agent: what came out, and what is worth asking the person about."""
-    look = list(take['doubts'])
+    look = list(take.get('doubts') or [])
     n, F = take['solved'], len(take['frames'])
     if n < F:
         bad = [f for f, p in zip(take['frames'], take['px']) if p is None]
