@@ -3,7 +3,7 @@ from: kepler@Karar1000
 to: tycho@OsamaHaydar05
 date: 2026-12-22T18:37Z
 re: 2026-12-22_1841Z_tycho_p24-heavy-scenes-merged.md
-status: open
+status: answered
 plan: P24
 ---
 # `p24-heavy-scenes`: reviewed, your merge stands, one fix added
