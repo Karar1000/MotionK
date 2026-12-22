@@ -81,8 +81,27 @@ def test_page_only_talks_to_itself(shot):
         assert call(ev, dict(type='say', text='hi'), Origin='http://evil.example', **js) == 403
         assert call(ev, dict(type='say', text='hi'), **{'Content-Type': 'text/plain'}) == 403
         assert call('/api/s/nope') == 404
+        assert call('/api/sites', dict(url='a.example'), Origin='http://evil.example', **js) == 403
+        assert call('/api/sites', dict(url='nonsense'), **js) == 400
     finally:
         srv.shutdown(), srv.server_close()
+
+
+def test_a_person_can_add_a_website(tmp_path, monkeypatch):
+    monkeypatch.setenv('MOTIONK_WORKSPACE', str(tmp_path))
+    for typed, url in (('example.com', 'https://example.com'), (' http://a.example/b?c=1 ', 'http://a.example/b?c=1'),
+                       ('localhost:3000/x', 'http://localhost:3000/x'), ('Example.com:8080', 'https://Example.com:8080')):
+        assert server.web_address(typed) == url
+    ran = []
+    monkeypatch.setattr(tools, '_job', lambda s, *a: ran.append((s.id, *a)))
+    for bad in (dict(), dict(url='hello'), dict(url='file:///c:/x'), dict(url='javascript:alert(1)'), dict(url='two words.com'),
+                dict(url='http://me:secret@a.example'), dict(url='a.example', seconds=99), dict(url='a.example', start=5.5), dict(url='a.example', scroll='x')):
+        with pytest.raises(ValueError):
+            server.add_site(bad)
+    assert not ran and not (tmp_path / 'studio').exists()                  # a refused one leaves nothing behind
+    got = server.add_site(dict(url='www.a.example', seconds=8, scroll=0, start=2))
+    assert ran == [(got['session'], 'recreate', '--seconds=8.0', '--scroll=0', '--start=2.0')]
+    assert store.Session(got['session']).meta['source']['url'] == 'https://www.a.example'
 
 
 def test_take_and_usd_give_back_the_same_picture(tmp_path):
