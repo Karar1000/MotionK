@@ -37,6 +37,7 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from motiontrack.eyes import tools as eyes  # noqa: E402
 from motiontrack.studio import tools as studio  # noqa: E402  (needs ROOT on the path)
 
 PROTOCOL_VERSION = '2024-11-05'
@@ -664,8 +665,8 @@ _HANDLERS = {
     'import_spec': _tool_import_spec,
 }
 
-TOOLS[:0] = studio.TOOLS                          # first in the list: this is where an agent should start
-_HANDLERS.update({k: (lambda a, f=f: f(a, _resolve_path)) for k, f in studio.HANDLERS.items()})
+TOOLS[:0] = eyes.TOOLS + studio.TOOLS             # first in the list: this is where an agent should start
+_HANDLERS.update({k: (lambda a, f=f: f(a, _resolve_path)) for k, f in {**studio.HANDLERS, **eyes.HANDLERS}.items()})
 
 
 def handle_request(req):
@@ -685,7 +686,7 @@ def handle_request(req):
                 'protocolVersion': PROTOCOL_VERSION,
                 'capabilities': {'tools': {}},
                 'serverInfo': SERVER_INFO,
-                'instructions': studio.GUIDE,
+                'instructions': eyes.GUIDE + 'For camera tracking and rebuilding websites: ' + studio.GUIDE,
             },
         }
 
@@ -712,6 +713,8 @@ def handle_request(req):
             # Keep stdout strictly reserved for JSON-RPC frames
             with contextlib.redirect_stdout(sys.stderr):
                 payload = fn(args)
+            if isinstance(payload, dict) and '_text' in payload:
+                return {'jsonrpc': '2.0', 'id': req_id, 'result': {'content': eyes.content(payload), 'isError': False}}
             jpeg = payload.pop('_jpeg', None) if isinstance(payload, dict) else None
             image = [{'type': 'image', 'data': jpeg, 'mimeType': 'image/jpeg'}] if jpeg else []
             return {

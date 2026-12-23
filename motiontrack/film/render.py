@@ -18,18 +18,19 @@ import numpy as np
 
 HERE = Path(__file__).parent
 PAGE = """<!doctype html><meta charset=utf-8><body style="margin:0;background:#222"><canvas id=c></canvas>
-<script src=/film.js></script><script src=/glass.js></script><script src=/scene/%s></script><script>
-window.ready=(async()=>{await Promise.all(['100','200','300','400','500','600','700'].map(w=>document.fonts.load(w+' 40px Geist')));
-const S=window.S=new MKFilm.Stage(document.getElementById('c'),FILM); if(FILM.load) await FILM.load(S); S.track={}; S.frame(0,{n:1}); S.track={};
-return {w:S.w,h:S.h,fps:FILM.fps||60,dur:FILM.dur,sounds:FILM.sounds||[],bpm:FILM.bpm,hero:FILM.hero||[],allow:FILM.allow||[],scenes:FILM.scenes||[],music:FILM.music||null}})();
+<script src=/film.js></script><script src=/glass.js></script><script src=/open.js></script><script src=/scene/%s></script><script>
+window.ready=(async()=>{await Promise.all(['100','200','300','400','500','600','700'].map(w=>document.fonts.load(w+' 40px Geist')).concat((window.FILM&&FILM.fonts||[]).map(f=>document.fonts.load(f))));
+if(!window.FILM) throw Error('the file has to set window.FILM = {w, h, fps, dur, draw(t, S) {...}}');
+const S=window.S=new MKFilm.Stage(document.getElementById('c'),FILM,+(new URLSearchParams(location.search).get('k')||1)); if(FILM.load) await FILM.load(S); S.track={}; S.frame(0,{n:1}); S.track={};
+return {w:S.w,h:S.h,W:S.W,H:S.H,fps:FILM.fps||60,dur:FILM.dur,sounds:FILM.sounds||[],bpm:FILM.bpm,hero:FILM.hero||[],allow:FILM.allow||[],scenes:FILM.scenes||[],music:FILM.music||null,samples:FILM.samples||0}})();
 // how far the picture moves while the shutter is open decides how many samples are needed
-window.shoot=async(f,o)=>{const fps=FILM.fps||60; S.frame(f/fps,{n:o.n,shutter:(FILM.shutter||1)/fps,seed:f,up:false}); const b=S.pixels(new Uint8Array(S.w*S.h*4));
+window.shoot=async(f,o)=>{const fps=FILM.fps||60; S.frame(f/fps,{n:o.n,shutter:(FILM.shutter||1)/fps,seed:f,up:false}); const b=S.pixels(new Uint8Array(S.W*S.H*4));
 const r=await fetch('/frame/'+f,{method:'POST',body:b}); return r.ok};
 // the whole film, encoded on the graphics card inside the browser: only the finished video leaves it
 window.film=async(a,b,o)=>{const fps=FILM.fps||60, sh=(FILM.shutter||1)/fps; let out=[],bad=null,sent=Promise.resolve(),seen=[];
 const post=()=>{const c=out;out=[];if(c.length)sent=sent.then(()=>fetch('/video',{method:'POST',body:new Blob(c)}))};
 const enc=new VideoEncoder({output:c=>{const d=new Uint8Array(c.byteLength);c.copyTo(d);out.push(d)},error:e=>bad=e});
-enc.configure({codec:'hvc1.1.6.L153.B0',width:S.w,height:S.h,framerate:fps,bitrateMode:'quantizer',hardwareAcceleration:'prefer-hardware',hevc:{format:'annexb'}});
+enc.configure({codec:'hvc1.1.6.L153.B0',width:S.W,height:S.H,framerate:fps,bitrateMode:'quantizer',hardwareAcceleration:'prefer-hardware',hevc:{format:'annexb'}});
 const cv=document.getElementById('c'); for(let f=a;f<b;f++){const v=S.speed(f/fps,sh),n=Math.round(Math.min(o.max,Math.max(o.min,v/2.5)));seen.push(n);S.frame(f/fps,{n,shutter:sh,seed:f});
 const p=new VideoFrame(cv,{timestamp:Math.round(f*1e6/fps),duration:Math.round(1e6/fps)});enc.encode(p,{keyFrame:(f-a)%fps===0,hevc:{quantizer:o.q}});p.close();
 if(bad)throw bad;while(enc.encodeQueueSize>4)await new Promise(r=>setTimeout(r,1));if(out.length>40)post()}
@@ -37,10 +38,24 @@ await enc.flush();if(bad)throw bad;post();await sent;return seen};
 </script>"""
 
 
+def faults(page, errors):
+    """Collect what goes wrong in a page, with the file and the line."""
+    c = page.context.new_cdp_session(page)
+
+    def thrown(e):
+        d = e['exceptionDetails']
+        x = d.get('exception', {}).get('description', d.get('text', '')).split('\n    at ')
+        at = next((f"{f['url'].rsplit('/', 1)[-1]}:{f['lineNumber'] + 1}" for f in d.get('stackTrace', {}).get('callFrames', []) if not f['url'].endswith(('film.js', 'glass.js', 'open.js'))), f"{d.get('url', '').rsplit('/', 1)[-1]}:{d['lineNumber'] + 1}")
+        errors.append(f'{x[0][:900]} (at {at})')
+    c.on('Runtime.exceptionThrown', thrown)
+    c.send('Runtime.enable')
+    page.on('console', lambda m: errors.append(m.text[:900]) if m.type == 'error' else None)
+
+
 class Film:
     """A film opened in a hidden browser on the graphics card."""
 
-    def __init__(self, path, gl='d3d11'):
+    def __init__(self, path, gl='d3d11', scale=1):
         self.path = Path(path).resolve()
         self.sink = None
         film = self
@@ -68,7 +83,7 @@ class Film:
                 p = self.path.split('?')[0]
                 if p == '/':
                     return self.reply(PAGE.replace('%s', film.path.name).encode())
-                f = HERE / p[1:] if p in ('/film.js', '/glass.js') else film.path.parent / p.removeprefix('/scene/')
+                f = HERE / p[1:] if p in ('/film.js', '/glass.js', '/open.js') else film.path.parent / p.removeprefix('/scene/')
                 if not f.resolve().is_relative_to(film.path.parent) and f.parent != HERE or not f.is_file():
                     return self.send_error(404)
                 self.reply(f.read_bytes(), {'.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml'}.get(f.suffix, 'application/octet-stream'))
@@ -89,15 +104,15 @@ class Film:
         self.browser = self.pw.chromium.launch(headless=True, args=[f'--use-angle={gl}', '--ignore-gpu-blocklist', '--enable-gpu'])
         self.page = self.browser.new_page()
         self.errors = []
-        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
-        self.page.on('console', lambda m: self.errors.append(m.text) if m.type == 'error' else None)
-        self.page.goto(f'http://127.0.0.1:{self.server.server_port}/', timeout=240000)
+        faults(self.page, self.errors)
+        self.page.goto(f'http://127.0.0.1:{self.server.server_port}/?k={scale}', timeout=240000)
         try:
             self.info = self.page.evaluate('window.ready')
         except Exception as e:
             self.close()
             raise RuntimeError(f'the film does not start: {self.errors or e}') from None
         self.w, self.h, self.fps = self.info['w'], self.info['h'], self.info['fps']
+        self.W, self.H = self.info['W'], self.info['H']            # what is really drawn
         self.frames = round(self.info['dur'] * self.fps)
 
     def __enter__(self):
@@ -114,7 +129,7 @@ class Film:
     def pictures(self, frames, n=24):
         """The frames as arrays, height x width x 3 (RGB)."""
         got = {}
-        self.sink = lambda f, b: got.__setitem__(f, np.frombuffer(b, np.uint8).reshape(self.h, self.w, 4)[::1, :, :3].copy())
+        self.sink = lambda f, b: got.__setitem__(f, np.frombuffer(b, np.uint8).reshape(self.H, self.W, 4)[:, :, :3].copy())
         for f in frames:
             self.page.evaluate('([f,n])=>shoot(f,{n})', [int(f), n])
         return [got[int(f)] for f in frames]

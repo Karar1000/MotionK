@@ -230,12 +230,18 @@ def effect(kind, i, key):
             a = int(k * .055 * SR)
             y[a:a + len(b)] += b[:len(y) - a]
         return y, .3, 0
-    raise ValueError(f'no such sound: {kind}')
+    raise ValueError(f'no built-in sound {kind!r}. Built in: pop click whoosh bigwhoosh swing slide lift suck fly flip tick thud ripple success boom land logo. For any other sound give a file path, or make it yourself in <film>.sound.py')
 
 
 # -------------------------------------------------------------------- the score
-def make(dur, bpm, sounds, music, balance=None, loud=-14.):
-    """Returns {'music', 'effects', 'mix'}: arrays of n x 2."""
+def make(dur, bpm=120, sounds=(), music=None, balance=None, loud=-14., kinds=None, bed=None):
+    """Returns {'music', 'effects', 'mix'}: arrays of n x 2.
+
+    sounds: [time, kind] or [time, kind, level]. A kind is one of ours, a name in `kinds` ({name: samples, or f(i) that
+    returns samples}), or the path of a sound file. `bed` is your own music (n x 2) in place of the built-in score; no music and no bed = effects only.
+    """
+    if music is None:
+        music = {'chords': [[62, 65, 69]], 'parts': [[0, 'none']]}
     b = 60 / bpm
     key = music.get('key', 62)
     prog = music['chords']
@@ -319,12 +325,25 @@ def make(dur, bpm, sounds, music, balance=None, loud=-14.):
     d = duck[:, None]
     m = drums.x + wet(drums.x - filt(drums.x, 'low', 300), small, .10) + low.x * d + (keys.x + wet(keys.x, big, .16) + air.x + wet(air.x, big, .3)) * (.25 + .75 * d)
     fx, seen = Track(dur), {}
-    for t, kind in sounds:
-        y, g, before = effect(kind, seen.get(kind, 0), key)
+    for t, kind, *more in sounds:
+        if kinds and kind in kinds:
+            y = kinds[kind](seen.get(kind, 0)) if callable(kinds[kind]) else kinds[kind]
+            g, before = .7, 0
+        elif '.' in kind:
+            y, g, before = load(kind), .7, 0
+        else:
+            y, g, before = effect(kind, seen.get(kind, 0), key)
+        g *= more[0] if more else 1
         seen[kind] = seen.get(kind, 0) + 1
         fx.add(t - before, y, g)
     e = fx.x + wet(fx.x, big, .16)
+    if bed is not None:
+        m = np.zeros_like(m)
+        k = min(len(m), len(bed))
+        m[:k] = np.asarray(bed, float)[:k].reshape(k, -1) @ (np.eye(2) if np.ndim(bed) == 2 else np.ones((1, 2)))
     m, e = m * .62, e * .8
+    if np.abs(m).max(initial=0) < 1e-9 and np.abs(e).max(initial=0) < 1e-9:
+        return {'music': m, 'effects': e, 'mix': m + e}
     if balance is not None:
         m = towards(m, m + e, balance)
     mix = m + e
@@ -390,6 +409,15 @@ def limit(x, top=.85, look=.004):
             q = min(g[i], 1 - (1 - q) * r)
             g[i] = q
     return np.clip(x * g[:, None], -top, top)
+
+
+def load(path):
+    """Any sound file as n x 2 at 48 kHz."""
+    import subprocess
+    p = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-vn', '-f', 'f32le', '-ac', '2', '-ar', str(SR), '-'], capture_output=True)
+    if p.returncode:
+        raise ValueError(f'cannot read the sound {path}: {p.stderr.decode(errors="replace")[:200]}')
+    return np.frombuffer(p.stdout, np.float32).reshape(-1, 2).astype(float)
 
 
 def save(path, x):

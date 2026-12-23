@@ -83,9 +83,11 @@
   const ADD = `#version 300 es
   precision highp float; in vec2 uv; out vec4 o; uniform sampler2D tex; uniform float k; void main(){ o=texture(tex,uv)*k; }`;
   const OUT = `#version 300 es
-  precision highp float; in vec2 uv; out vec4 o; uniform sampler2D tex; uniform float seed, vig, grain; uniform bool up;
+  precision highp float; in vec2 uv; out vec4 o; uniform sampler2D tex; uniform float seed, vig, grain, t; uniform vec2 view; uniform bool up;
+  vec3 pic(vec2 u){ return texture(tex,vec2(u.x,1.-u.y)).rgb; }
+  POST
   float h(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031+seed); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
-  void main(){ vec3 c=texture(tex,up?uv:vec2(uv.x,1.-uv.y)).rgb; vec2 q=uv-.5; c*=1.-vig*dot(q,q);
+  void main(){ vec3 c=post(pic(vec2(uv.x,up?1.-uv.y:uv.y)),vec2(uv.x,up?1.-uv.y:uv.y)); vec2 q=uv-.5; c*=1.-vig*dot(q,q);
     float r=h(gl_FragCoord.xy)+h(gl_FragCoord.xy+71.7)-1.; o=vec4(c+r*(1./255.+grain),1.); }`;
 
   // ---------------------------------------------------------------- thin film
@@ -134,21 +136,21 @@
 
   // ---------------------------------------------------------------- the stage
   class Stage {
-    constructor(canvas, film) {
-      this.film = film; this.w = film.w || 1920; this.h = film.h || 1080; canvas.width = this.w; canvas.height = this.h;
+    constructor(canvas, film, k = 1) {                  // k: draw at a share of the size (a quick look), everything else stays in the film's own pixels
+      this.film = film; this.w = film.w || 1920; this.h = film.h || 1080; this.k = k; canvas.width = this.W = Math.round(this.w * k / 2) * 2; canvas.height = this.H = Math.round(this.h * k / 2) * 2;
       const gl = this.gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true });
       if (!gl || !gl.getExtension('EXT_color_buffer_float') || !gl.getExtension('EXT_float_blend')) throw Error('this browser cannot draw the film: WebGL2 with float buffers is needed');
       this.an = gl.getExtension('EXT_texture_filter_anisotropic');
-      this.P = this.prog(VS, FS); this.A = this.prog(FVS, ADD); this.O = this.prog(FVS, OUT);
+      this.P = this.prog(VS, FS); this.A = this.prog(FVS, ADD); this.O = this.prog(FVS, OUT.replace('POST', () => film.post || 'vec3 post(vec3 c, vec2 uv){ return c; }')); this.wide = !!gl.getExtension('OES_texture_float_linear');
       const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      this.one = this.target(gl.RGBA16F, gl.HALF_FLOAT); this.two = this.target(gl.RGBA16F, gl.HALF_FLOAT); this.sum = this.target(gl.RGBA32F, gl.FLOAT);
+      this.one = this.target(gl.RGBA16F, gl.HALF_FLOAT); this.two = this.target(gl.RGBA16F, gl.HALF_FLOAT); this.sum = this.target(gl.RGBA32F, gl.FLOAT); if (film.post && this.wide) for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) { gl.bindTexture(gl.TEXTURE_2D, this.sum.x); gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR); }
       { const c = document.createElement('canvas'); c.width = c.height = 2; this.none = this.upload(c, 2, 2).x; }
       { const x = this.soap = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1400, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, soap()); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); }
       this.tex = new Map(); this.D = film.lens || 1900; this.track = null; gl.disable(gl.DEPTH_TEST);
       this.pen = document.createElement('canvas').getContext('2d');
     }
-    prog(v, f) { const gl = this.gl, p = gl.createProgram(); for (const [k, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const o = gl.createShader(k); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); } gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p)); const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); } return { p, u }; }
-    target(f, t) { const gl = this.gl, x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.texImage2D(gl.TEXTURE_2D, 0, f, this.w, this.h, 0, gl.RGBA, t, null); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); const b = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, b); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, x, 0); return { x, b }; }
+    prog(v, f) { const gl = this.gl, p = gl.createProgram(); for (const [k, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const o = gl.createShader(k); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { const m = gl.getShaderInfoLog(o), n = +(m.match(/ERROR: 0:(\d+)/) || [])[1]; throw Error('shader: ' + m.trim().slice(0, 400) + (n ? `\n  line ${n}: ` + (s.split('\n')[n - 1] || '').trim().slice(0, 200) : '')); } gl.attachShader(p, o); } gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p)); const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); } return { p, u }; }
+    target(f, t) { const gl = this.gl, x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.texImage2D(gl.TEXTURE_2D, 0, f, this.W, this.H, 0, gl.RGBA, t, null); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE); const b = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, b); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, x, 0); return { x, b }; }
     upload(src, w, h) { const gl = this.gl, x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); if (this.an) gl.texParameterf(gl.TEXTURE_2D, this.an.TEXTURE_MAX_ANISOTROPY_EXT, 16); return { x, w, h, tw: src.width, th: src.height }; }
     // a picture drawn once with canvas commands, w x h pixels, kept at `res` times that size
     canvas(key, w, h, draw, res = 2) { let t = this.tex.get(key); if (!t) { const c = document.createElement('canvas'), k = Math.min(res, 8192 / w, 8192 / h); c.width = Math.ceil(w * k); c.height = Math.ceil(h * k); const g = c.getContext('2d'); g.scale(k, k); draw(g, w, h); t = this.upload(c, w, h); this.tex.set(key, t); } return t; }
@@ -160,13 +162,14 @@
     begin(t, i, n, amount) {
       const gl = this.gl, u = this.P.u; this.t = t; this.m = ID; this.al = 1; this.bl = 0; this.cl = null; this.stack = [];
       const g = 2.399963229728653, k = (i * 0.6180339887498949) % 1, r = Math.sqrt((k * n + .5) / n), a = i * g;
-      this.li = n > 1 ? [r * Math.cos(a), r * Math.sin(a)] : [0, 0]; this.ji = [((i * .7548776662466927 + .5) % 1) - .5, ((i * .5698402909980532 + .5) % 1) - .5]; this.n = Math.sqrt(n); this.count = n; this.no = i; this.cur = this.one;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.one.b); gl.viewport(0, 0, this.w, this.h); gl.useProgram(this.P.p); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.li = n > 1 ? [r * Math.cos(a), r * Math.sin(a)] : [0, 0]; this.ji = [(((i * .7548776662466927 + .5) % 1) - .5) / this.k, (((i * .5698402909980532 + .5) % 1) - .5) / this.k]; this.n = Math.sqrt(n); this.count = n; this.no = i; this.cur = this.one;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.one.b); gl.viewport(0, 0, this.W, this.H); gl.useProgram(this.P.p); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.uniform2f(u.view, this.w, this.h); gl.uniform2f(u.lens, ...this.li); gl.uniform2f(u.jit, ...this.ji); gl.uniform1f(u.n, this.n); gl.uniform1i(u.tex, 0); gl.uniform1i(u.soap, 1); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.soap); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.none); this.cam({});   // never leave the target bound as a picture: the browser then skips the draw
     }
     bg(c) { const q = hex(c); this.gl.clearColor(q[0], q[1], q[2], 1); this.gl.clear(this.gl.COLOR_BUFFER_BIT); }
     // camera: looks at (x, y, z) from `dist`, turned by rx/ry/rz; `zoom` moves it closer; focus = how far in front of the target it is sharp
-    cam({ x = this.w / 2, y = this.h / 2, z = 0, zoom = 1, rx = 0, ry = 0, rz = 0, focus = 0, ap = 0, roll = 0 }) {
+    cam(o = {}) {
+      const { x = this.w / 2, y = this.h / 2, z = 0, zoom = 1, rx = 0, ry = 0, rz = 0, focus = 0, ap = 0, roll = 0 } = this.view_ = o;
       const gl = this.gl, u = this.P.u, D = this.D, d = D / zoom, r = inv(trs(0, 0, 0, rx, ry, rz + roll, 1, 1)), v = mul(trs(0, 0, -d, 0, 0, 0, 1, 1), mul(r, trs(-x, -y, -z, 0, 0, 0, 1, 1)));
       // y down on screen: the flip is done here once
       const p = new Float32Array([2 * D / this.w, 0, 0, 0, 0, -2 * D / this.h, 0, 0, 0, 0, -.0001, -1, 0, 0, 0, 0]); this.VP = mul(p, v); this.V = v;
@@ -177,7 +180,7 @@
     // fade many layers as ONE picture: faded one by one, what lies behind a panel would shine through it
     fade(o, f) { o = clamp(o); if (o <= .002) return; if (o >= .998 || this.dry) return f(); const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, this.two.b); this.cur = this.two; gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); f();
       this.cur = this.one; gl.bindFramebuffer(gl.FRAMEBUFFER, this.one.b); gl.useProgram(this.A.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.two.x); gl.uniform1f(this.A.u.k, o); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.useProgram(this.P.p); gl.bindTexture(gl.TEXTURE_2D, this.none); }
-    sharp(f) { const gl = this.gl, u = this.P.u; gl.uniform1f(u.ap, 0); f(); gl.uniform1f(u.ap, this.ap); }      // outside the focus: always sharp
+    sharp(f) { const gl = this.gl, u = this.P.u, a = this.ap; gl.uniform1f(u.ap, this.ap = 0); f(); gl.uniform1f(u.ap, this.ap = a); }      // outside the focus: always sharp
     group(o, f) { this.push(o); f(); this.pop(); }
     mat(o) { const s = o.s === undefined ? 1 : o.s; return trs(o.x || 0, o.y || 0, o.z || 0, o.rx || 0, o.ry || 0, o.rz || 0, s * (o.sx === undefined ? 1 : o.sx), s * (o.sy === undefined ? 1 : o.sy), o.ox || 0, o.oy || 0); }
     quad(kind, w, h, o, pad = 2) {
@@ -239,9 +242,9 @@
         this.begin(t + (n > 1 ? ((i + .5) / n - .5) * shutter : 0), i, n); F.draw(this.t, this);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.sum.b); gl.useProgram(this.A.p); gl.blendFunc(gl.ONE, gl.ONE); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.one.x); gl.uniform1f(this.A.u.k, 1 / n); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND); gl.useProgram(this.O.p); gl.bindTexture(gl.TEXTURE_2D, this.sum.x); gl.uniform1f(this.O.u.seed, seed % 97 * .013); gl.uniform1i(this.O.u.up, up ? 1 : 0); gl.uniform1f(this.O.u.vig, F.vignette || 0); gl.uniform1f(this.O.u.grain, F.grain || 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND); gl.useProgram(this.O.p); gl.bindTexture(gl.TEXTURE_2D, this.sum.x); gl.uniform1f(this.O.u.seed, seed % 97 * .013); gl.uniform1i(this.O.u.up, up ? 1 : 0); gl.uniform1f(this.O.u.t, t); gl.uniform2f(this.O.u.view, this.w, this.h); gl.uniform1f(this.O.u.vig, F.vignette || 0); gl.uniform1f(this.O.u.grain, F.grain || 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
-    pixels(buf) { const gl = this.gl; gl.readPixels(0, 0, this.w, this.h, gl.RGBA, gl.UNSIGNED_BYTE, buf); return buf; }
+    pixels(buf) { const gl = this.gl; gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.UNSIGNED_BYTE, buf); return buf; }
   }
-  window.MKFilm = { Stage, K, E, bez, spring, on, clamp, mix, hex, mul, inv };
+  window.MKFilm = { VS, Stage, K, E, bez, spring, on, clamp, mix, hex, mul, inv };
 })();
