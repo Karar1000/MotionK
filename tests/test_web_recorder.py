@@ -156,8 +156,8 @@ def test_known_motion_accuracy(tmp_path):
     for i, row in enumerate(hints):
         expected_t = i * dt
         assert abs(row['clock_ms'] - expected_t) < 1e-9
-        # Chromium quantizes document.timeline.currentTime to ~0.1 ms when not crossOriginIsolated
-        assert abs((row['timeline_ms'] - tl0) - expected_t) <= 0.15, (
+        # Chromium moves document.timeline.currentTime by up to 0.1 ms when not crossOriginIsolated, and this is the difference of two such times
+        assert abs((row['timeline_ms'] - tl0) - expected_t) <= 0.2, (
             f'Frame {i}: timeline_ms delta {row["timeline_ms"] - tl0:.3f} vs expected {expected_t:.3f}'
         )
 
