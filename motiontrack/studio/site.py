@@ -1,10 +1,13 @@
 """A website in Studio: recorded, rebuilt without its own scripts, and compared (motiontrack.web.replica)."""
+import io
 import json
 import math
 import os
 import re
 import shutil
+import tempfile
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -125,7 +128,7 @@ def make_take(folder, r, size, asked):
                 boxes[int(i)].append([f, *(round(v) for v in b)])
     return dict(kind='web', url=r['url'], fps=r['fps'], frames=list(range(r['frames'])), W=size[0], H=size[1], off=r['off'],
                 off_median=r['off_median'], off_worst=r['off_worst'], worst_frame=r['worst_frame'], checked=r['checked'],
-                scroll=M['scroll'], asked_scroll=asked, travelled=round(travelled(M)), moves=mv, groups=groups(mv, M['names'], M['dt']),
+                wrong=r.get('wrong'), scroll=M['scroll'], asked_scroll=asked, travelled=round(travelled(M)), moves=mv, groups=groups(mv, M['names'], M['dt']),
                 names={i: name(M['names'], i) for i in ids}, boxes=boxes, clean=sum(m['ease'] is not None for m in mv),
                 canvas=[dict(id=c['id'], points=c['points'], note=c.get('note'), off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
                 uncopied=[why for _, why in r.get('uncopied', [])],
@@ -155,13 +158,21 @@ def scored(take):
     return take['checked'] >= 25
 
 
+def wrong(take):
+    """(the largest part of the page that looks wrong at once, %, its frame, in how many frames), or None for an older take."""
+    v = [share for share, _ in take.get('wrong') or []]
+    return (max(v), v.index(max(v)), sum(x > 0 for x in v)) if v else None
+
+
 def verdict(take):
     """What the agent gets back: small, and it says what deserves a second look."""
-    look, ok = [], scored(take)
+    look, ok, bad = [], scored(take), wrong(take)
     if not ok:
         look.append('almost nothing could be compared, so there is no score: judge it by eye')
     if ok and take['off_worst'] > 1:
         look.append(f"frame {take['worst_frame']} is {take['off_worst']}% off: look at it")
+    if ok and bad and bad[0] >= 1:
+        look.append(f'at frame {bad[1]} something looks wrong on {bad[0]}% of the page, in {bad[2]} frames in all: look at it')
     look += [f"{a['name']} is in the wrong place at frame {a['frame']}" for a in take['astray'][:3] if ok and take['off_worst'] > 1]
     if take['travelled'] < .3 * take['asked_scroll']:
         look.append('the page hardly scrolled, so its intro was probably still running: raise start')
@@ -172,6 +183,7 @@ def verdict(take):
     look += [f'a canvas could not be copied: {why}' for why in take.get('uncopied', [])]
     return dict(take=take.get('take'), kind='web', moving=len(take['names']), groups=len(take['groups']),
                 off_percent=take['off_median'] if ok else None, worst_percent=take['off_worst'] if ok else None, worst_frame=take['worst_frame'] if ok else None,
+                **(dict(wrong_percent=bad[0], wrong_frame=bad[1], wrong_frames=bad[2]) if ok and bad else {}),
                 clean=f"{take['clean']}/{len(take['moves'])} moves have a clean curve", check=look or ['nothing stands out'])
 
 
@@ -200,6 +212,16 @@ def picture(s, frame, take, width=1500):
     d[cv2.absdiff(a, b).max(2) > 24] = (0, 0, 255)
     k = width / 3 / a.shape[1]
     return np.hstack([cv2.resize(x, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) for x in (a, b, d)])
+
+
+def packed(s, take):
+    """What a person saves: our version and its motion as one .zip."""
+    out = io.BytesIO()
+    with tempfile.TemporaryDirectory() as d, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        export(s, take, d)
+        for f in sorted(os.listdir(d)):
+            z.write(os.path.join(d, f), f)
+    return out.getvalue()
 
 
 def export(s, take, path, dots=False):

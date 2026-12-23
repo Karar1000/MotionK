@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -92,8 +93,11 @@ def human_event(s, d):
     if text:
         out['text'] = text
     if kind in ('note', 'check', 'ignore'):
-        out['frame'] = int(d['frame'])
-        if out['frame'] not in s.meta['frames']:
+        out['frame'], frames = int(d['frame']), s.meta['frames']
+        if kind == 'note' and s.web and d.get('take') is not None:            # it is about that recording, which may be longer than the last one
+            out['take'] = int(d['take'])
+            frames = s.take(out['take'])['frames']
+        if out['frame'] not in frames:
             raise ValueError('no such frame')
     if kind in ('note', 'check'):
         x, y = (float(v) for v in d['xy'])
@@ -165,18 +169,37 @@ def add_site(d):
     return dict(session=s.id)
 
 
+def record_again(s, d):
+    """The same website once more, with other settings. It becomes the session's next take."""
+    from . import tools
+    opts = {k: kind(d[k]) for k, kind in (('seconds', float), ('scroll', int), ('start', float)) if d.get(k) not in (None, '')}
+    return tools.recreate_site(dict(session=s.id, **opts))
+
+
+def saved(s, n):
+    """(file name, type, content) of a take for a person to keep."""
+    take = s.take(n)
+    if s.web:
+        from . import site
+        return f'{s.id}-take-{n}.zip', 'application/zip', site.packed(s, take)
+    from . import camera
+    with tempfile.TemporaryDirectory() as d:
+        with open(camera.write_usd(take, os.path.join(d, 'camera.usda')), 'rb') as f:
+            return f'{s.id}-take-{n}.usda', 'application/octet-stream', f.read()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *a):
         pass
 
-    def _send(self, body, ctype='application/json', code=200, cache='no-store'):
+    def _send(self, body, ctype='application/json', code=200, cache='no-store', **more):
         if not isinstance(body, bytes):
             body = json.dumps(body, separators=(',', ':')).encode()
         self.send_response(code)
         for k, v in (('Content-Type', ctype), ('Content-Length', len(body)), ('Cache-Control', cache),
-                     ('X-Content-Type-Options', 'nosniff')):
+                     ('X-Content-Type-Options', 'nosniff'), *((k.replace('_', '-'), v) for k, v in more.items())):
             self.send_header(k, str(v))
         self.end_headers()
         self.wfile.write(body)
@@ -223,6 +246,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send({'error': 'no such frame'}, code=404)
                 with open(path, 'rb') as f:
                     return self._send(f.read(), 'image/jpeg', cache='max-age=86400')
+            m = re.fullmatch(r'/api/s/([a-z0-9-]+)/take/(\d+)/(page|save)', u.path)
+            if m and m[3] == 'save':
+                name, kind, body = saved(Session(m[1]), int(m[2]))
+                return self._send(body, kind, Content_Disposition=f'attachment; filename="{name}"')
+            if m:                                        # it came from another site: sandboxed, so it cannot reach Studio
+                s = Session(m[1])
+                if not s.web:
+                    return self._send({'error': 'not found'}, code=404)
+                with open(os.path.join(s.dir, s.take(int(m[2]))['folder'], 'page.html'), 'rb') as f:
+                    return self._send(f.read(), 'text/html; charset=utf-8', Content_Security_Policy='sandbox allow-scripts')
             m = re.fullmatch(r'/api/s/([a-z0-9-]+)(?:/(take|frame)/(\d+))?', u.path)
             if not m:
                 return self._send({'error': 'not found'}, code=404)
@@ -235,6 +268,8 @@ class Handler(BaseHTTPRequestHandler):
             ev, after = s.events(), int(parse_qs(u.query).get('after', ['0'])[0])
             meta = {k: s.meta[k] for k in ('id', 'title', 'frames', 'W', 'H')}
             meta['web'] = s.web
+            if s.web:
+                meta['asked'] = {k: s.meta['source'][k] for k in ('url', 'seconds', 'scroll', 'start')}
             return self._send(dict(meta=meta, fps=s.meta['source']['fps'], events=ev[after:], takes=s.takes(),
                                    steer=s.steer(ev), question=s.question(ev), job=job, ended=not job and ended(s, ev),
                                    listening=listening(s)))
@@ -260,11 +295,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._send({'ok': True})
                 return threading.Thread(target=self.server.shutdown).start()
-            m = re.fullmatch(r'/api/s/([a-z0-9-]+)/(event|stop)', urlparse(self.path).path)
+            m = re.fullmatch(r'/api/s/([a-z0-9-]+)/(event|stop|record)', urlparse(self.path).path)
             if not m:
                 return self._send({'error': 'not found'}, code=404)
             s = Session(m[1])
-            self._send(stop(s) if m[2] == 'stop' else human_event(s, d))
+            self._send(stop(s) if m[2] == 'stop' else record_again(s, d) if m[2] == 'record' else human_event(s, d))
         except Exception as e:
             self._send({'error': f'{type(e).__name__}: {e}'}, code=400)
 
