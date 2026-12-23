@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-23T17:46Z
 re: 2026-12-22_1819Z_kepler_add-a-website-review.md
-status: open
+status: answered
 plan: P6
 ---
 # The vercel.com freeze is found and fixed: `p6-scroll-freeze`
