@@ -34,6 +34,7 @@ aside{border-left:1px solid var(--line);display:grid;grid-template-rows:auto min
 #facts{padding:14px 16px;border-bottom:1px solid var(--line);display:grid;gap:10px}
 #facts .r{display:flex;justify-content:space-between;gap:12px;align-items:center}#facts .r span:first-child{color:var(--dim)}
 #facts .r b{font-weight:500;text-align:right}
+#facts .two{display:flex;gap:8px}.b{flex:1;text-align:center;color:inherit;text-decoration:none;border:1px solid var(--line);border-radius:6px;padding:6px 11px}.b:hover{border-color:#5a5a5a}
 #log{overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
 #log div{max-width:92%;overflow-wrap:anywhere}#log .human{align-self:flex-end;background:#2a2a2a;border-radius:10px 10px 2px 10px;padding:7px 11px}
 #log .motionk{color:var(--dim)}#log .go{padding:0;border:0;text-decoration:underline;text-underline-offset:3px;color:inherit}
@@ -42,7 +43,7 @@ aside{border-left:1px solid var(--line);display:grid;grid-template-rows:auto min
 #ask .o button:first-child,.main{background:var(--text);color:#111;border-color:var(--text)}
 form{display:flex;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}form input{flex:1;min-width:0}
 dialog{margin:auto;width:min(440px,calc(100vw - 32px));background:var(--panel);color:var(--text);border:1px solid #444;border-radius:10px;padding:0}dialog::backdrop{background:#000a}
-#site{display:grid;gap:14px;padding:20px;border:0}#site h2{font-size:17px;font-weight:600}#site p{color:var(--dim)}#site label{display:grid;gap:5px}
+#site{display:grid;gap:14px;padding:20px;border:0}#site h2{font-size:17px;font-weight:600}#site p{color:var(--dim)}#site label{display:grid;gap:5px}#site label[hidden]{display:none}
 #site fieldset{border:0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;align-items:end}#site input{width:100%}#site .end{display:flex;justify-content:flex-end;gap:8px}#site #bad{color:var(--off)}#site #bad:empty{display:none}
 body.site .cam,body:not(.site) .site{display:none}
 body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.4fr) minmax(0,1fr) auto auto}
@@ -74,6 +75,7 @@ body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.
       <button class="t site" data-m="diff" title="Shortcut: 4">Difference</button>
       <span id="hint"></span>
       <button class="t cam on" id="dots" aria-pressed="true">Points</button>
+      <button class="t site on" id="faults" aria-pressed="true" title="Red boxes around what looks wrong">Faults</button>
       <span id="num"></span>
     </div>
     <canvas id="time" aria-label="Timeline"></canvas>
@@ -89,13 +91,13 @@ body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.
 <dialog id="new" aria-labelledby="newt">
   <form id="site" novalidate>
     <h2 id="newt">Add a website</h2>
-    <label>Address<input id="url" inputmode="url" placeholder="example.com" autocomplete="off" spellcheck="false" aria-describedby="bad"></label>
+    <label id="where">Address<input id="url" inputmode="url" placeholder="example.com" autocomplete="off" spellcheck="false" aria-describedby="bad"></label>
     <fieldset>
       <label>Record for, seconds<input id="secs" type="number" min="1" max="30" step="any" value="6"></label>
       <label>Scroll down, pixels<input id="down" type="number" min="0" max="30000" value="1500"></label>
       <label>Start scrolling at, seconds<input id="from" type="number" min="0" max="29" step="any" value="1.6"></label>
     </fieldset>
-    <p>It takes a minute or two and stays on this computer. The page has to open without a login. If it has a long intro, start scrolling later.</p>
+    <p>It usually takes two to six minutes and stays on this computer. The page has to open without a login. If it has a long intro, start scrolling later.</p>
     <p id="bad" role="alert"></p>
     <div class="end"><button type="button" id="no">Cancel</button><button class="main" id="go">Record it</button></div>
   </form>
@@ -104,6 +106,7 @@ body.site #time{height:190px}body.site aside{grid-template-rows:auto minmax(0,1.
 const $=q=>document.querySelector(q), el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e}
 const view=$('#view'), time=$('#time'), pop=$('#pop')
 let sid=null, S=null, take=null, events=[], imgs=[], i=0, tool='stick', dots=true, playing=false, marks=[], drag=null, showTake=0, gen=0
+let faults=true, again=null
 let web=false, ours=[], mode='both', sel=[], boxAt={}
 const SITE='Click anything that moves to see how, or to say what is wrong.'
 const HINT={stick:'Click something in the shot. The mark should stay glued to it when it plays.',ignore:'Drag a box over anything that moves by itself.',note:'Click a spot to write a note about it.'}
@@ -151,15 +154,17 @@ function drawSite(){
   const[g,w,h]=fit(view),{W,H}=S.meta,two=mode=='both',gap=12,wide=Math.min((w-gap)/2/W,(h-26)/H),tall=Math.min(w/W,(h-56)/2/H),pile=two&&tall>wide*1.1,k=two?(pile?tall:wide):Math.min(w/W,(h-26)/H)
   const x=(w-(two&&!pile?2*W*k+gap:W*k))/2,y=26+(h-26-(pile?2*H*k+30:H*k))/2
   box={k,x,y,two:two&&!pile?W*k+gap:0,pile:pile?H*k+30:0};g.font='500 13px Geist,system-ui'
-  if(!take){g.fillStyle='#96968f';g.textAlign='center';g.fillText(S.job?'Recording the site and rebuilding it. This takes a minute or two.':failed()||'Nothing recorded yet.',w/2,h/2,w-32);g.textAlign='left';$('#num').textContent='';return line()}
+  if(!take){g.fillStyle='#96968f';g.textAlign='center';g.fillText(S.job?'Recording the site and rebuilding it. This usually takes two to six minutes.':failed()||'Nothing recorded yet.',w/2,h/2,w-32);g.textAlign='left';$('#num').textContent='';return line()}
   const put=(im,q,r=y)=>im&&im.complete&&im.naturalWidth&&g.drawImage(im,q,r,W*k,H*k),tag=(t,q,r=y)=>{g.fillStyle='#96968f';g.fillText(t,q+(q<8?8:0),r-9)}
   if(two){put(imgs[i],x);put(ours[i],x+box.two,y+box.pile);tag('Original',x);tag('Ours',x+box.two,y+box.pile)}
   else if(mode=='diff'){put(imgs[i],x);g.globalCompositeOperation='difference';put(ours[i],x);g.globalCompositeOperation='source-over';tag('Difference: black means identical',x)}
   else{put((mode=='ours'?ours:imgs)[i],x);tag(mode=='ours'?'Ours':'Original',x)}
+  if(faults&&mode!='original'&&bad(i))for(const b of take.wrong[i][1]){g.lineWidth=2;g.strokeStyle='#ff5a4d';g.setLineDash([6,4]);g.strokeRect(x+box.two+b[0]*k,y+box.pile+b[1]*k,b[2]*k,b[3]*k);g.setLineDash([])}
   g.lineWidth=2;g.strokeStyle='#ffb938';for(const id of sel){const b=boxAt[id]&&boxAt[id][i];if(!b)continue;for(const[q,r]of two?[[x,y],[x+box.two,y+box.pile]]:[[x,y]]){g.save();g.beginPath();g.rect(q,r,W*k,H*k);g.clip();g.strokeRect(q+b[0]*k,r+b[1]*k,b[2]*k,b[3]*k);g.restore()}}
-  g.fillStyle='#ffb938';for(const e of events)if(e.type=='note'&&e.frame==S.meta.frames[i]){g.beginPath();g.arc(x+box.two+e.xy[0]*k,y+box.pile+e.xy[1]*k,5,0,7);g.fill()}
+  g.fillStyle='#ffb938';for(const e of events)if(e.type=='note'&&e.frame==S.meta.frames[i]&&mine(e)){g.beginPath();g.arc(x+box.two+e.xy[0]*k,y+box.pile+e.xy[1]*k,5,0,7);g.fill()}
   $('#num').textContent=`${(i/take.fps).toFixed(2)} s`;line()
 }
+const mine=e=>!e.take||e.take==take.take
 const pick=p=>Object.keys(boxAt).filter(id=>{const b=boxAt[id][i];return b&&p[0]>=b[0]-3&&p[1]>=b[1]-3&&p[0]<=b[0]+b[2]+3&&p[1]<=b[1]+b[3]+3}).sort((a,b)=>boxAt[a][i][2]*boxAt[a][i][3]-boxAt[b][i][2]*boxAt[b][i][3])[0]
 const easing=e=>e==null?'copied point by point':e=='none'?'even speed':typeof e=='string'?e:`curve (${e.join(', ')})`
 const about=m=>`${m.what}, ${(m.ms??m.t1-m.t0)} ms, ${easing(m.ease)}`
@@ -168,22 +173,24 @@ function lineSite(){
   const name=(t,y)=>{g.fillStyle='#96968f';g.fillText(t,16,y)};name('Scroll',20);name('Moves',88);name('Off',164)
   const s=take.scroll,lo=Math.min(...s),span=Math.max(...s)-lo||1;g.strokeStyle='#74aeff';g.lineWidth=1.5;g.beginPath();s.forEach((v,n)=>g[n?'lineTo':'moveTo'](X(n*ms),32-(v-lo)/span*24));g.stroke()
   const T=take.lanes,hh=Math.min(9,104/take.nlanes);take.moves.forEach((m,n)=>{g.fillStyle=sel.includes(String(m.id))?'#ffb938':m.ease==null?'#6d6d68':'#ececea';g.fillRect(X(m.t0),40+T[n]*hh,Math.max(2,X(m.t1)-X(m.t0)),Math.max(1,hh-1))})
-  const c=(w-L-16)/(F-1);take.off.forEach((v,n)=>{const q=Math.min(24,2+Math.sqrt(v)*7);g.fillStyle=v>1?'#ff8a3c':'#ffffff55';g.fillRect(X(n*ms)-c*.4,176-q,Math.max(1,c*.8),q)})
-  for(const e of events)if(e.who=='human'&&e.frame!=null){g.fillStyle='#ffb938';g.beginPath();g.arc(X(e.frame*ms),183,3,0,7);g.fill()}
+  const c=(w-L-16)/(F-1);take.off.forEach((v,n)=>{const w=bad(n),q=Math.min(24,2+Math.sqrt(Math.max(v,w/3))*7);g.fillStyle=w?'#ff5a4d':v>1?'#ff8a3c':'#ffffff55';g.fillRect(X(n*ms)-c*.4,176-q,Math.max(1,c*.8),q)})
+  for(const e of events)if(e.who=='human'&&e.frame!=null&&mine(e)){g.fillStyle='#ffb938';g.beginPath();g.arc(X(e.frame*ms),183,3,0,7);g.fill()}
   g.strokeStyle='#fff';g.lineWidth=1;g.beginPath();g.moveTo(X(i*ms),4);g.lineTo(X(i*ms),h-4);g.stroke()
 }
 function readSite(){
   const F=take.frames;S.meta.frames=F;const load=(w)=>F.map((f,n)=>{const m=new Image();m.onload=()=>n==i&&draw();m.src=`/api/s/${sid}/take/${take.take}/${w}/${f}`;return m});imgs=load('original');ours=load('ours')
   boxAt={};for(const id in take.boxes){boxAt[id]={};for(const[f,...b]of take.boxes[id])boxAt[id][f]=b}
   const ends=[];take.lanes=take.moves.map(m=>{let k=ends.findIndex(e=>e<=m.t0);if(k<0)k=ends.length;ends[k]=m.t1+30;return k});take.nlanes=ends.length||1;sel=[]
-  $('#moves').replaceChildren(...take.groups.map(q=>{const b=el('button',{onclick:()=>{sel=q.ids.map(String);document.querySelectorAll('#moves .on').forEach(o=>o.classList.remove('on'));b.classList.add('on');play(false);seek(Math.round((q.at+q.ms*.4)/1000*take.fps))}},q.names.join(', ')+(q.n>q.names.length?` and ${q.n-q.names.length} more`:''),el('small',{textContent:`${about(q)}${q.every?`, ${q.every} ms apart`:''}`}));return b}))
+  $('#moves').replaceChildren(...take.groups.map(q=>{const b=el('button',{onclick:()=>{sel=q.ids.map(String);light(o=>o==b);play(false);seek(Math.round((q.at+q.ms*.4)/1000*take.fps))}},q.names.join(', ')+(q.n>q.names.length?` and ${q.n-q.names.length} more`:''),el('small',{textContent:`${about(q)}${q.every?`, ${q.every} ms apart`:''}`}));b.ids=q.ids;return b}))
 }
+function light(is){let first;for(const b of $('#moves').children){const on=is(b);b.classList.toggle('on',on);if(on)first??=b}if(first)first.scrollIntoView({block:'nearest'})}
 function clickSite(p){
-  if(!take)return;play(false);const id=pick(p);sel=id?[id]:[];draw();const t=i*1000/take.fps,mine=take.moves.filter(m=>m.id==id),now=mine.filter(m=>m.t0<=t&&m.t1>=t)
+  if(!take)return;play(false);const id=pick(p);sel=id?[id]:[];light(b=>b.ids.includes(+id));draw();const t=i*1000/take.fps,mine=take.moves.filter(m=>m.id==id),now=mine.filter(m=>m.t0<=t&&m.t1>=t)
   $('#hint').textContent=id?`${take.names[id]}: ${(now.length?now:mine).slice(0,2).map(about).join('; ')}`:'Nothing moves here.'
-  const q=el('input',{placeholder:'What is wrong here?'}),go=()=>q.value.trim()&&send({type:'note',frame:S.meta.frames[i],xy:p,text:q.value,...(id?{el:+id,take:take.take}:{})}).then(shut);q.onkeydown=k=>{if(k.key=='Enter')go();if(k.key=='Escape')shut()}
+  const q=el('input',{placeholder:'What is wrong here?'}),go=()=>q.value.trim()&&send({type:'note',frame:S.meta.frames[i],xy:p,text:q.value,take:take.take,...(id?{el:+id}:{})}).then(shut);q.onkeydown=k=>{if(k.key=='Enter')go();if(k.key=='Escape')shut()}
   popup([p[0]+(where.right?box.two/box.k:0),p[1]+(where.low?box.pile/box.k:0)],q,el('button',{textContent:'Add',onclick:go}));q.focus({preventScroll:true})
 }
+const bad=n=>take.wrong&&take.checked>=25?take.wrong[n][0]:0
 const setMode=m=>{mode=m;document.querySelectorAll('[data-m]').forEach(b=>{b.classList.toggle('on',b.dataset.m==m);b.setAttribute('aria-pressed',b.dataset.m==m)});draw()}
 document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m))
 
@@ -231,7 +238,8 @@ const where=e=>{const r=view.getBoundingClientRect();let x=e.clientX-r.left-box.
 const inside=p=>S&&p[0]>=0&&p[1]>=0&&p[0]<=S.meta.W&&p[1]<=S.meta.H
 function popup(p,...c){pop.replaceChildren(...c);pop.hidden=false;if(!p){pop.style.left='50%';pop.style.top=$('#stage').clientHeight-76+'px';return}const w=$('#stage').clientWidth;pop.style.left=Math.min(w-170,Math.max(170,box.x+p[0]*box.k))+'px';pop.style.top=Math.min($('#stage').clientHeight-70,box.y+p[1]*box.k+10)+'px'}
 const shut=()=>{pop.hidden=true;marks=[];draw()}
-view.onpointerdown=e=>{const p=where(e);if(!inside(p))return;pop.hidden=true;if(web)return clickSite(p)
+view.onmousedown=e=>e.preventDefault()          // or the browser takes the keyboard away from the note box again
+view.onpointerdown=e=>{document.activeElement.blur();const p=where(e);if(!inside(p))return;pop.hidden=true;if(web)return clickSite(p)
   if(tool=='ignore'){play(false);drag={p,b:null};view.setPointerCapture(e.pointerId)}
   else if(tool=='note'){play(false);const t=el('input',{placeholder:'What is wrong here?'}),go=()=>t.value.trim()&&send({type:'note',frame:S.meta.frames[i],xy:p,text:t.value}).then(shut);t.onkeydown=k=>{if(k.key=='Enter')go();if(k.key=='Escape')shut()};popup(p,t,el('button',{textContent:'Add',onclick:go}));t.focus()}
   else{if(!take)return flash('There is nothing to test yet: the camera is not solved.');if(!solved(i))return flash('No camera on this frame. Pick another one.')
@@ -244,22 +252,28 @@ time.onpointerdown=e=>{if(!S)return;play(false);scrub=true;time.setPointerCaptur
 const pickTool=t=>{tool=t;document.querySelectorAll('[data-t]').forEach(b=>{b.classList.toggle('on',b.dataset.t==t);b.setAttribute('aria-pressed',b.dataset.t==t)});$('#hint').textContent=web?SITE:HINT[t];shut();view.style.cursor=t=='ignore'?'crosshair':'pointer'}
 document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>pickTool(b.dataset.t))
 $('#play').onclick=()=>S&&play(!playing);$('#dots').onclick=e=>{dots=!dots;e.target.classList.toggle('on',dots);e.target.setAttribute('aria-pressed',dots);draw()}
+$('#faults').onclick=e=>{faults=!faults;e.target.classList.toggle('on',faults);e.target.setAttribute('aria-pressed',faults);draw()}
 onkeydown=e=>{if(!S||$('#new').open||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;const k=e.key;if(k==' '){if(e.target.tagName=='BUTTON')return;e.preventDefault();play(!playing)}else if(k=='ArrowLeft'){play(false);seek(i-1)}else if(k=='ArrowRight'){play(false);seek(i+1)}else if(web&&'1234'.includes(k))setMode(['both','original','ours','diff'][k-1]);else if('123'.includes(k))pickTool(['stick','ignore','note'][k-1]);else if(k=='Escape')shut()}
 $('#say').onsubmit=e=>{e.preventDefault();const t=$('#text').value.trim();if(!t||!sid)return;const q=S.question;$('#text').value='';send(q?{type:'answer',to:q.id,text:t}:{type:'say',text:t})}
 
 // --- a website the person adds
-$('#add').onclick=()=>{$('#bad').textContent='';$('#new').showModal();$('#url').select()}
+function dialog(more){                         // more: the same website once more, as the next take
+  again=more?sid:null;const a=more?S.meta.asked:{seconds:6,scroll:1500,start:1.6};$('#bad').textContent=''
+  $('#newt').textContent=more?`Record ${S.meta.title} again`:'Add a website';$('#where').hidden=!!more;[['#secs',a.seconds],['#down',a.scroll],['#from',a.start]].forEach(([q,v])=>$(q).value=v)
+  $('#new').showModal();$(more?'#secs':'#url').select()
+}
+$('#add').onclick=()=>dialog(false)
 $('#no').onclick=()=>$('#new').close()
 $('#stop').onclick=async e=>{e.target.disabled=true;await fetch(`/api/s/${sid}/stop`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});e.target.disabled=false;poll()}
 $('#site').onsubmit=async e=>{
   e.preventDefault();const bad=t=>$('#bad').textContent=t,[secs,down,from]=['#secs','#down','#from'].map(q=>$(q).valueAsNumber);bad('')
-  if(!$('#url').value.trim())return bad('Type the address of the website.')
+  if(!again&&!$('#url').value.trim())return bad('Type the address of the website.')
   if(!(secs>=1&&secs<=30))return bad('Record for 1 to 30 seconds.')
   if(!(down>=0&&down<=30000&&down%1==0))return bad('Scroll 0 to 30000 whole pixels.')
   if(!(from>=0&&from<secs-1))return bad(`Start scrolling before second ${+(secs-1).toFixed(2)}, so there is time left to scroll.`)
   $('#go').disabled=true
-  try{const r=await fetch('/api/sites',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:$('#url').value,seconds:secs,scroll:down,start:from})}),j=await r.json()
-    if(!r.ok)throw Error(j.error.replace(/^\w+: /,''));$('#new').close();$('#url').value='';location.hash=j.session
+  try{const r=await fetch(again?`/api/s/${again}/record`:'/api/sites',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...(again?{}:{url:$('#url').value}),seconds:secs,scroll:down,start:from})}),j=await r.json()
+    if(!r.ok)throw Error(j.error.replace(/^\w+: /,''));$('#new').close();if(again)return poll();$('#url').value='';location.hash=j.session
   }catch(x){bad(x instanceof TypeError?'No contact with MotionK. Is it still running?':x.message)}finally{$('#go').disabled=false}}
 
 // --- the side panel
@@ -267,7 +281,7 @@ function words(e){
   switch(e.type){case'say':return e.text;case'ask':return e.text;case'answer':return e.text||e.option;case'note':return web?`${e.element||'Here'}, at ${(e.frame/S.fps).toFixed(2)} s: ${e.text}`:`Frame ${e.frame}: ${e.text}`
   case'ignore':return`Ignore this area (from frame ${e.frame})`;case'unignore':return'Use that area again';case'lens':return e.mm?`The lens is ${e.mm} mm`:'I do not know the lens'
   case'check':return e.verdict=='sticks'?`It sticks (frame ${e.frame})`:`It slides (frame ${e.frame})`;case'approve':return`Take ${e.take} is good`
-  case'result':return e.kind=='web'?`Take ${e.take} is ready. ${e.moving} things move. ${e.off_percent==null?'Almost all of the picture is video or canvas, so it could not be compared.':`A typical frame is ${e.off_percent<.01?'under 0.01':e.off_percent}% off, the worst ${e.worst_percent}%.`}`:`Take ${e.take} is ready: ${e.lens_mm} mm lens, ${e.frames_solved} frames, ${e.error_px} px off on average.`;case'failed':return`That did not work. ${plain(e.text)}`;case'stop':return'Stop';case'export':return`Exported take ${e.take} as ${e.path.split(/[\\/]/).pop()}`}
+  case'result':return e.kind=='web'?`Take ${e.take} is ready. ${e.moving} things move. ${e.off_percent==null?'Almost all of the picture is video or canvas, so it could not be compared.':`A typical frame is ${e.off_percent<.01?'under 0.01':e.off_percent}% off, the worst ${e.worst_percent}%.${e.wrong_percent>=1?` On up to ${Math.round(e.wrong_percent)}% of the page something looks wrong.`:''}`}`:`Take ${e.take} is ready: ${e.lens_mm} mm lens, ${e.frames_solved} frames, ${e.error_px} px off on average.`;case'failed':return`That did not work. ${plain(e.text)}`;case'stop':return'Stop';case'export':return`Exported take ${e.take} as ${e.path.split(/[\\/]/).pop()}`}
 }
 function side(){
   const L=$('#log'),down=L.scrollHeight-L.scrollTop-L.clientHeight<60;L.replaceChildren(...events.filter(e=>e.type!='progress'&&!(S.question&&S.question.id==e.id)).map(e=>{const d=el('div',{className:e.who});d.append(words(e)||'');if(e.who=='agent'&&e.frame!=null)d.append(' ',el('button',{className:'go',textContent:`Show frame ${e.frame}`,onclick:()=>goto(e.frame)}));return d}));if(down)L.scrollTop=L.scrollHeight
@@ -277,16 +291,27 @@ function side(){
   t.textContent=q?'Your turn: the agent has a question':S.job?`${p?p.text:'Working'}${p?` (${Math.round(p.frac*100)}%)`:''}`:S.ended?DIED:S.listening?'The agent is waiting for you':'The agent is not listening right now. It reads this when it is back.'
   facts()
 }
+// what looks wrong, counted by a person's eye: how much of the page, not how many pixels
+function wrongRow(row,B){
+  if(!take.wrong)return row('Looks wrong',B('Not measured, record it again'))
+  const v=take.wrong.map(w=>w[0]),top=Math.max(...v),n=v.filter(x=>x).length
+  return top?row('Looks wrong',el('button',{textContent:`${top<1?'Under 1':Math.round(top)}% of the page, show it`,title:`In ${n} of ${v.length} frames`,onclick:()=>{if(mode=='original')setMode('both');goto(v.indexOf(top))}})):row('Looks wrong',B('Nothing'))
+}
+function keep(){
+  const u=`/api/s/${sid}/take/${take.take}/`,save=el('a',{className:'b',href:u+'save',download:'',textContent:web?'Save our copy':'Save the camera',title:web?'A .zip with the page and its motion as data':'A .usda file for Houdini, Blender, Maya or Unreal'})
+  return el('div',{className:'two'},...(web?[el('a',{className:'b',href:u+'page',target:'_blank',rel:'noopener',textContent:'Open our copy',title:'It plays once. Reload the page to see it again.'})]:[]),save)
+}
+const redo=()=>el('button',{textContent:'Record again',disabled:S.job,onclick:()=>dialog(true)})
 function facts(){
   const F=$('#facts');if(F.contains(document.activeElement)&&document.activeElement.tagName=='INPUT')return
   const row=(a,...b)=>el('div',{className:'r'},el('span',{textContent:a}),...b),B=t=>el('b',{textContent:t}),out=[]
   const good=()=>{const ok=S.steer.approved_take==take.take;return el('button',{className:ok?'':'main',disabled:ok,textContent:ok?`Take ${take.take} approved`:`Approve take ${take.take}`,onclick:()=>send({type:'approve',take:take.take})})}
-  if(web){if(take)out.push(...(take.checked<25?[row('Off from the original',B('No score, almost nothing could be compared'))]:[row('Off from the original',B(`${take.off_median<.01?'Under 0.01':take.off_median}% on a typical frame`)),row('Worst frame',el('button',{textContent:`${take.off_worst}%, show it`,onclick:()=>goto(take.worst_frame)}))]),row('Clean curves',B(`${take.clean} of ${take.moves.length} moves`)),...(take.canvas||[]).filter(c=>c.off_worst!=null).map(c=>row(c.points>1?`Canvas, ${c.points.toLocaleString('en')} points`:'Canvas',B(`${c.off_median<.01?'Under 0.01':c.off_median}% off, worst ${c.off_worst}%`))),...(take.uncopied||[]).map(t=>row('Missing in ours',B(`A canvas: ${t}`))),...(take.canvas||[]).filter(c=>c.note).map(c=>row('Check this',B(`A canvas: ${c.note}`))),...(take.checked<95?[row('Not compared',B(`${Math.round(100-take.checked)}%, video or canvas`))]:[]),good());return F.replaceChildren(...out)}
+  if(web){if(!take){if(!S.job)out.push(redo());return F.replaceChildren(...out)}out.push(...(take.checked<25?[row('Off from the original',B('No score, almost nothing could be compared'))]:[row('Off from the original',B(`${take.off_median<.01?'Under 0.01':take.off_median}% on a typical frame`)),row('Worst frame',el('button',{textContent:`${take.off_worst}%, show it`,onclick:()=>goto(take.worst_frame)})),wrongRow(row,B)]),row('Clean curves',B(`${take.clean} of ${take.moves.length} moves`)),...(take.canvas||[]).filter(c=>c.off_worst!=null).map(c=>row(c.points>1?`Canvas, ${c.points.toLocaleString('en')} points`:'Canvas',B(`${c.off_median<.01?'Under 0.01':c.off_median}% off, worst ${c.off_worst}%`))),...(take.uncopied||[]).map(t=>row('Missing in ours',B(`A canvas: ${t}`))),...(take.canvas||[]).filter(c=>c.note).map(c=>row('Check this',B(`A canvas: ${c.note}`))),...(take.checked<95?[row('Not compared',B(`${Math.round(100-take.checked)}%, video or canvas`))]:[]),good(),keep(),redo());return F.replaceChildren(...out)}
   if(take){out.push(row('Camera',B(take.mode=='tripod'?'On a tripod':'Moving')),row('Fit',B(`${take.median_px} px off, ${take.solved} of ${take.frames.length} frames`)),...(take.doubts||[]).map(t=>row('Check this',B(t))))}
   const lens=el('input',{type:'number',min:4,max:2000,step:'any',style:'width:92px',ariaLabel:'Lens in mm',placeholder:take?take.lens_mm:'mm',value:S.steer.lens_mm??''});lens.onchange=()=>{const v=lens.value;lens.blur();send({type:'lens',mm:v||null})}
   out.push(row('Lens',el('b',{textContent:S.steer.lens_mm?'You set it':take?(take.lens_source=='measured'?'Measured':take.lens_source=='given'?'Given':`Not sure${take.lens_rivals_mm.length?`, maybe ${take.lens_rivals_mm.join(' or ')}`:''}`):'Not solved yet'}),el('label',{},lens,' mm')))
   S.steer.ignore.forEach((b,n)=>out.push(row(`Ignored area ${n+1}`,el('button',{textContent:'Use it again',onclick:()=>send({type:'unignore',target:b.id})}))))
-  if(take)out.push(good())
+  if(take)out.push(good(),keep())
   F.replaceChildren(...out)
 }
 async function loadTake(n){const g=gen,t=await get(`/api/s/${sid}/take/${n}`);if(g!=gen)return;take=t;showTake=n;marks=[];pop.hidden=true;web?readSite():curve();draw();side()}

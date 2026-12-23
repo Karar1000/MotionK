@@ -267,6 +267,36 @@ def compare(ref, test, live, step=1):
     return out, cover
 
 
+def wrong_places(ref, test, live, cell=30):
+    """Per frame: how much of the page has something visibly wrong on it, %, and where: [share, [[x, y, w, h], ...]].
+    The share of differing pixels hides this: a wrong dark panel on a dark page is few pixels, but a person sees it at once.
+    A pixel is wrong when nothing like it is within one pixel, so words a fraction of a pixel off do not count."""
+    near = np.ones((3, 3), np.uint8)
+
+    def count(m):
+        H, W = m.shape
+        return np.add.reduceat(np.add.reduceat(m.astype(np.int32), range(0, H, cell), 0), range(0, W, cell), 1)
+
+    def one(i):
+        a, b = (cv2.imread(os.path.join(d, 'frames', f'{i:06d}.png')) for d in (ref, test))
+        d = np.maximum.reduce([cv2.subtract(p, cv2.dilate(q, near)) for p, q in ((a, b), (b, a))] +
+                              [cv2.subtract(cv2.erode(q, near), p) for p, q in ((a, b), (b, a))]).max(2) > 24
+        m = np.ones(d.shape, bool)
+        for x0, y0, x1, y1 in live[i]:
+            m[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = False
+        seen, bad = count(m), count(d & m)
+        on = (bad > .02 * cell * cell).astype(np.uint8)
+        n, lab = cv2.connectedComponents(cv2.dilate(on, near))
+        at = []
+        for k in range(1, n):
+            y, x = np.nonzero((lab == k) & (on > 0))
+            x0, y0 = int(x.min()) * cell, int(y.min()) * cell
+            at.append((len(x), [x0, y0, min(d.shape[1], (int(x.max()) + 1) * cell) - x0, min(d.shape[0], (int(y.max()) + 1) * cell) - y0]))
+        return [round(100.0 * float(on.sum()) / max(1, int((seen > 0).sum())), 1), [v for _, v in sorted(at, reverse=True)[:6]]]
+    with ThreadPoolExecutor(6) as pool:
+        return list(pool.map(one, range(len(live))))
+
+
 def compare_canvas(ref, test, W, id):
     """One canvas on its own, so that it cannot hide in the score of a big quiet page: per frame, how many of the
     pixels it lit (it or ours) differ visibly. None where it is out of sight."""
@@ -351,6 +381,7 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
     replay_bundle(ref, test, override=dict(kind='document', path=path), collect_hints=False, watch=True, inputs=[])
     say('Comparing it with the original', 0.92)
     off, cover = compare(ref, test, [f['live'] for f in W['frames']])
+    wrong = wrong_places(ref, test, [f['live'] for f in W['frames']])
     astray = misplaced(W, json.loads(Path(test, 'watch.json').read_text(encoding='utf-8')))
     canvas = []
     for c in M.get('gl', {}).get('canvases', []):
@@ -359,7 +390,7 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
         canvas.append(dict(id=c['id'], points=c['points'], note=c.get('note'), off=v, off_median=round(float(np.median(s)), 2) if s else None, off_worst=max(s) if s else None))
     r = dict(url=url, canvas=canvas, uncopied=W['uncopied'], frames=len(off), fps=fps, off=[round(v, 3) for v in off], off_median=round(float(np.median(off)), 2),
              off_worst=round(max(off), 2), worst_frame=int(np.argmax(off)), checked=round(float(np.mean(cover)), 1),
-             channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray)
+             channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray, wrong=wrong)
     Path(out, 'result.json').write_text(json.dumps(r), encoding='utf-8')
     Path(out, 'motion.json').write_text(json.dumps(dict(M, names=W['names'])), encoding='utf-8')
     return r
@@ -393,7 +424,7 @@ def main():
     import time
     t0 = time.time()
     r = recreate(o.url, o.out, o.seconds, o.scroll, o.fps, start=o.start, say=lambda t, f: print(f'{time.time() - t0:5.0f}s {t}', flush=True))
-    print(f'{time.time() - t0:5.0f}s', {k: v for k, v in r.items() if k != 'off'}, file=sys.stdout)
+    print(f'{time.time() - t0:5.0f}s', {k: v for k, v in r.items() if k not in ('off', 'wrong')}, file=sys.stdout)
 
 
 if __name__ == '__main__':

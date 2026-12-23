@@ -34,7 +34,7 @@ TOOLS = [
           'person has set so far: ignored areas and a known lens. Then call wait.', ['session'], session=_S,
           lens_mm={'type': 'number', 'description': 'Only if known: full-frame equivalent (36 mm wide sensor).'}),
     _tool('recreate_site', 'Record a website, work out how everything on it moves, rebuild it without its own scripts and '
-          'compare the two, in the background (one to two minutes). Then call wait.', ['session'], session=_S,
+          'compare the two, in the background (two to six minutes). Then call wait.', ['session'], session=_S,
           seconds={'type': 'number', 'description': 'How long to record. Default 6.'},
           scroll={'type': 'integer', 'description': 'How far to scroll, px. Default 1500; 0 for only the intro.'},
           start={'type': 'number', 'description': 'When to start scrolling, s. Default 1.6; later for a long intro.'}),
