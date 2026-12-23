@@ -131,8 +131,12 @@ class Link(Source):
         self.windows = [Browser() for _ in range(1)]
         try:
             i = self._go(self.windows[0])
-        except Exception:
+        except Exception as e:
             self.close()
+            if 'no playable video' in str(e) and not self.address[1]:       # an ordinary website: then the page itself is what moves
+                self.__class__ = Page
+                self.__init__(what)
+                return
             raise
         self.w, self.h, self.dur, self.fps = i['w'], i['h'], i['dur'], 30.
 
@@ -156,13 +160,15 @@ class Link(Source):
             else:
                 g.goto(url, timeout=40000, wait_until='domcontentloaded')
             t, i = time.time(), None
-            while time.time() - t < 25:
+            while time.time() - t < (25 if frame else 6):
                 for fr in g.frames:
                     try:
                         fr.evaluate((HERE / 'watch.js').read_text(encoding='utf-8'))
                         i = fr.evaluate('MKWatch.info()')
                     except Exception:
                         i = None
+                    if i and not frame and fr.evaluate("()=>[...document.querySelectorAll('video')].every(v=>v.loop||(v.autoplay&&v.muted&&!v.controls))"):
+                        i = None                           # only moving wallpaper
                     if i and not i['ad'] and i['dur'] > .3:
                         win.frame = fr
                         fr.evaluate("()=>{document.querySelectorAll('video').forEach(v=>v.pause())}")

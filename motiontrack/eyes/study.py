@@ -51,15 +51,26 @@ def ground(f):
 
 def novelty(V, k):
     """0 = the same things are in the picture k frames before and after, 1 = everything has been replaced."""
-    S = np.stack([cv2.resize(f, (64, 36), interpolation=cv2.INTER_AREA) for f in V]).astype(np.float32)
-    B = np.stack([ground(f)[0] for f in V]).astype(np.float32)
+    with ThreadPoolExecutor(8) as ex:
+        S = np.stack(list(ex.map(lambda f: cv2.resize(f, (64, 36), interpolation=cv2.INTER_AREA), V))).astype(np.float32)
+        F = np.stack(list(ex.map(lambda f: cv2.resize(f, (160, 90), interpolation=cv2.INTER_AREA), V))).astype(np.float32)
+    E = np.concatenate([V[:, :3].reshape(len(V), -1, 3), V[:, -3:].reshape(len(V), -1, 3), V[:, :, :3].reshape(len(V), -1, 3), V[:, :, -3:].reshape(len(V), -1, 3)], 1)[:, ::3]
+    B = np.median(E, 1).astype(np.float32)
     clean = lambda x: np.maximum(0, x.sum(-1) - 12)                  # a word on white is small, but it is all there is: count only what is really there
     C = clean(np.abs(S - B[:, None, None]))                          # what stands out from its ground
     n = len(V)
     a, b = np.clip(np.arange(n) - k, 0, n - 1), np.clip(np.arange(n) + k, 0, n - 1)
     d = clean(np.abs(S[a] - S[b])).sum((1, 2))
     own = C[a].sum((1, 2)) + C[b].sum((1, 2)) + np.abs(B[a] - B[b]).sum(1) * 36 * 64 + 1500
-    return np.clip(d / own, 0, 1)
+    N = np.clip(d / own, 0, 1)
+    # one small word swapped for another in the same place: too fine for the coarse picture, but it happens in one frame while everything else rests
+    ink = clean(np.abs(F - B[:, None, None])).sum((1, 2))
+    one = np.concatenate([[0], clean(np.abs(np.diff(F, axis=0))).sum((1, 2))])
+    for i in range(2, n - 2):
+        near = np.concatenate([one[max(1, i - k):i], one[i + 1:i + 1 + k]])
+        if one[i] > .25 * (ink[i - 1] + ink[i] + 1500) and one[i] > 4 * np.median(near):
+            N[i] = max(N[i], .8)
+    return N
 
 
 def peaks(x, least, gap):
