@@ -38,6 +38,21 @@ The agent opens a clip and tracks its camera. You watch it in a local page, answ
 
 Nothing leaves your machine. First version: camera tracking only.
 
+## Films: point at a reference, get your own film
+
+For an agent that makes motion. Six tools, no fixed list of effects and nothing that blocks: it writes ordinary code and gets eyes, ears, a ruler and a renderer. In the same MCP server as above.
+
+| Tool | What it does | Time |
+|---|---|---|
+| `motion_study` | Watches a link, file, web page or scene and returns the whole story: every shot, how it changes, pace, beat, colours, sound, with labelled boards | about 20 s for 30 s of film |
+| `motion_look` | Any moments, sharp, in full or enlarged; several films side by side | 1-4 s |
+| `motion_follow` | The exact path of one thing or of everything on screen: start, length, easing or spring, ready to paste | 3-12 s |
+| `film_make` | Renders a `.html` page (CSS, GSAP, three.js, canvas) or a `.js` scene of our engine to video, with motion blur, sound and a report of what came out | a draft takes about as long as the film |
+| `motion_compare` | Two films next to each other, in pictures and numbers | about 20 s |
+| `film_guide` | How to write a scene ([the guide](motiontrack/film/GUIDE.md)) | |
+
+By hand: `python -m motiontrack.eyes.study <link or file>`, `python -m motiontrack.film.make scene.html film.mp4 --draft`. Needs ffmpeg and Playwright's Chromium; the film engine wants a graphics card. A link is watched in a hidden browser; only the measurements and small boards are kept.
+
 ## Status (20 Dec 2026)
 
 | Milestone | State |
