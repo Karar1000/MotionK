@@ -320,3 +320,34 @@ def test_timers_follow_the_frame_clock(tmp_path):
         assert 200 < z < 2000                                             # a page that keeps calling itself does not hold us up
     assert swaps[0] == swaps[1] == [6, 12, 18, 24, 30, 36]
     assert notes[0] == notes[1] == swaps[0]
+
+
+LATE = """<!doctype html><html><head><style>
+div { position:absolute; width:50px; height:50px; background:#000 } @keyframes up { 0% { transform:translateY(20%) } }
+#pad { left:100px; top:40px; height:40px; padding:30px 0; transform-box:content-box; background:#00f; animation:up 1s linear both }
+</style></head><body style="margin:0;background:#000"><div id=task></div><div id=size style="left:50px"></div><div id=pad></div><div id=grow style="top:100px;width:10px"></div><script>
+const after = new MessageChannel(); let n = 0;
+after.port1.onmessage = e => { if (e.data === 'last') document.body.append(Object.assign(document.createElement('div'), { id: 'unseen' })); else task.style.background = '#fff'; };
+new ResizeObserver(() => { if (n >= 7) size.style.background = '#fff'; }).observe(grow);
+(function draw() { n++; if (n === 5) after.port2.postMessage(0); if (n === 7) grow.style.width = '20px'; if (n >= 19) after.port2.postMessage('last'); requestAnimationFrame(draw); })();
+</script></body></html>"""
+
+
+def test_the_notes_tell_what_the_picture_shows(tmp_path):
+    """Changes a page makes right after a picture belong to the next one, those it makes while the page is laid out to this one,
+    and a move in percent of the content box is noted as far as it is drawn."""
+    html, out = tmp_path / 'late.html', tmp_path / 'out'
+    html.write_text(LATE, encoding='utf-8')
+    record_page(html.as_uri(), str(out), fps=20, frame_count=20, viewport=(200, 200), collect_hints=False, watch=True)
+    pics = [cv2.imread(str(out / 'frames' / f'{i:06d}.png')) for i in range(20)]
+    W = json.loads((out / 'watch.json').read_text(encoding='utf-8'))
+    still = (out / 'still.html').read_text(encoding='utf-8')
+    num = lambda el: int(re.search(rf'<div id="{el}"[^>]*data-mk="(\d+)"', still)[1])
+    turned = lambda el: [i for i, f in enumerate(W['frames']) for c in f['ch'] if c[:2] == [num(el), 'background-color']]
+    white = lambda x: next(i for i, p in enumerate(pics) if p[25, x, 1] > 200)
+    assert turned('task') == [white(25)] and turned('size') == [white(75)]
+    y = {i: float(c[2].rstrip(')').split(',')[-1]) for i, f in enumerate(W['frames']) for c in f['ch'] if c[:2] == [num('pad'), 'transform']}
+    top = [int(np.argmax(p[:, 125, 0] > 100)) for p in pics]                # its upper edge in the picture; it rests at 40
+    assert len(y) >= 15 and all(abs(40 + v - top[i]) <= 1 for i, v in y.items()) and max(y.values()) > 7
+    made = re.findall(r'<div id="unseen"[^>]*>', still)
+    assert made and all('data-mk' in e for e in made)                        # the one made after the last picture is left out
