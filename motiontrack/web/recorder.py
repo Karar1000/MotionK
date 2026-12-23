@@ -21,6 +21,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -46,7 +47,34 @@ _CHROMIUM_ARGS = [
     '--disable-background-timer-throttling',
 ]
 
-# Longest wait for one frame. On some pages (vercel.com scrolled to 1000 px) Chromium never hands back the next picture.
+# While a page scrolls, Chromium holds a frame back until a third of it has passed, in case another scroll event comes late.
+# Our frames lie some 60 years ahead of its real clock (see above), so it waits that long: the picture never comes.
+_NO_WAITING = 'WaitForLateScrollEvents'
+_features_off = []
+
+
+async def _launch(p, args):
+    """Start Chromium without that wait. Of two --disable-features it obeys only the last, so ours has to repeat
+    Playwright's own list, which is read from a browser that Playwright started."""
+    if not _features_off:
+        b = await p.chromium.launch(headless=True)
+        line = (await (await b.new_browser_cdp_session()).send('SystemInfo.getInfo')).get('commandLine', '')
+        await b.close()
+        _features_off.extend([v for v in re.findall(r'--disable-features=([^\s"]+)', line)[-1:]] + [_NO_WAITING])
+    return await p.chromium.launch(headless=True, args=args + ['--disable-features=' + ','.join(_features_off)])
+
+
+# A worker that draws a canvas gets every frame and has to answer it. In the frame after its last requestAnimationFrame
+# (vercel.com stops drawing what is scrolled away) nobody answers, and Chromium waits for ever. So each worker goes on asking.
+_KEEP_ASKING = '() => { if (self.requestAnimationFrame) (function next() { requestAnimationFrame(next); })(); }'
+
+
+async def _keep_asking(worker):
+    with contextlib.suppress(Exception):             # it is gone already, or has no frames to ask for
+        await worker.evaluate(_KEEP_ASKING)
+
+
+# Longest wait for one frame, for a page that never lets go.
 STUCK_S = 60
 
 _HINTS_JS = r"""
@@ -287,7 +315,7 @@ async def _record_page_async(
     dt_ms = 1000.0 / float(fps)
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True, args=_CHROMIUM_ARGS + ([f'--force-device-scale-factor={dpr:g}'] if dpr != 1 else []))
+        browser = await _launch(p, _CHROMIUM_ARGS + ([f'--force-device-scale-factor={dpr:g}'] if dpr != 1 else []))
         ctx_kwargs = {
             'viewport': {'width': css_w, 'height': css_h},
             'device_scale_factor': dpr,
@@ -302,6 +330,8 @@ async def _record_page_async(
             await ctx.add_init_script(change)
 
         page = await ctx.new_page()
+        workers = []
+        page.on('worker', lambda w: workers.append(asyncio.ensure_future(_keep_asking(w))))
         if har_replay_path and os.path.isfile(har_replay_path):
             await page.route_from_har(_unlooped(har_replay_path, out_dir), update=False)
             if har_dest and os.path.abspath(har_replay_path) != os.path.abspath(har_dest):
@@ -447,6 +477,7 @@ async def _record_page_async(
                 Path(os.path.join(out_dir, 'still.html')).write_text('<!doctype html>\n' + still.pop('html'), encoding='utf-8')
                 Path(os.path.join(out_dir, 'watch.json')).write_text(json.dumps(dict(frames=watched, **still), separators=(',', ':')), encoding='utf-8')
         finally:
+            pending_inputs += workers
             for t in pending_inputs:
                 if not t.done():
                     t.cancel()

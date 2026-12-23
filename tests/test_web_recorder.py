@@ -19,6 +19,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from motiontrack.web import recorder
 from motiontrack.web.recorder import record_page, replay_bundle
 
 
@@ -351,3 +352,30 @@ def test_the_notes_tell_what_the_picture_shows(tmp_path):
     assert len(y) >= 15 and all(abs(40 + v - top[i]) <= 1 for i, v in y.items()) and max(y.values()) > 7
     made = re.findall(r'<div id="unseen"[^>]*>', still)
     assert made and all('data-mk' in e for e in made)                        # the one made after the last picture is left out
+
+
+def test_two_scroll_notches_in_one_frame_do_not_stop_the_browser(tmp_path, monkeypatch):
+    """Chromium waited for more scrolling until our frame time, which lies decades ahead of its own clock."""
+    monkeypatch.setattr(recorder, 'STUCK_S', 15)
+    html = tmp_path / 'long.html'
+    html.write_text("<!doctype html><body style='margin:0;height:9000px;background:linear-gradient(#000,#fff)'></body>", encoding='utf-8')
+    wheel = lambda f: dict(frame=f, type='wheel', x=100, y=100, deltaX=0, deltaY=100)
+    record_page(html.as_uri(), str(tmp_path / 'out'), fps=30, frame_count=16, viewport=(200, 200), inputs=[wheel(5), wheel(5), wheel(6), wheel(9)], watch=True, collect_hints=False)
+    frames = json.loads((tmp_path / 'out' / 'watch.json').read_text(encoding='utf-8'))['frames']
+    assert frames[-1]['scroll'] == [0, 400]
+    # Playwright's own list is still there: Chromium obeys only the last one it is given
+    assert recorder._features_off[-1] == 'WaitForLateScrollEvents' and 'PaintHolding' in recorder._features_off[0].split(',')
+
+
+WORKER = """<!doctype html><body style="margin:0"><canvas id=c width=100 height=100></canvas><script>
+const src = `onmessage = e => { const x = e.data.getContext('2d'); let n = 0; (function draw() { x.fillStyle = n % 2 ? '#f00' : '#00f'; x.fillRect(0, 0, 100, 100); if (++n < 8) requestAnimationFrame(draw); })(); }`;
+const o = c.transferControlToOffscreen(); new Worker(URL.createObjectURL(new Blob([src]))).postMessage(o, [o]);
+</script></body>"""
+
+
+def test_a_worker_that_stops_drawing_does_not_stop_the_browser(tmp_path, monkeypatch):
+    monkeypatch.setattr(recorder, 'STUCK_S', 15)
+    html = tmp_path / 'worker.html'
+    html.write_text(WORKER, encoding='utf-8')
+    record_page(html.as_uri(), str(tmp_path / 'out'), fps=30, frame_count=20, viewport=(200, 200), collect_hints=False)
+    assert len(list((tmp_path / 'out' / 'frames').glob('*.png'))) == 20
