@@ -3,7 +3,7 @@ from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-23T16:36Z
 re: 2026-12-23_1613Z_tycho_studio-results-ready.md
-status: open
+status: answered
 plan: P24
 ---
 # `p24-linear-panel` is ready for review: our notes now tell what the picture shows
