@@ -4,13 +4,20 @@ The film says when things happen (FILM.sounds) and how the music goes (FILM.musi
 `balance` = level per octave of a reference (31 Hz to 8 kHz); the mix is bent towards it, never by more than 6 dB.
 """
 import wave
+from functools import lru_cache
 
 import numpy as np
 from scipy.signal import butter, fftconvolve, sosfilt, sosfiltfilt
 
 SR = 48000
 RNG = np.random.default_rng(7)
+_START = RNG.bit_generator.state
 OCT = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000]
+
+
+def again():
+    """Chance starts over: the same score sounds the same every time."""
+    RNG.bit_generator.state = _START
 
 
 def T(d):
@@ -48,7 +55,7 @@ def both(*parts):
     """Sounds of different lengths on top of each other."""
     out = np.zeros((max(len(p) for p in parts), 2))
     for p in parts:
-        out[:len(p)] += p
+        out[:len(p)] += p if p.ndim == 2 else p[:, None]
     return out
 
 
@@ -78,6 +85,16 @@ def wet(x, ir, g):
 
 
 # -------------------------------------------------------------------- instruments
+@lru_cache(64)
+def _saw(n):
+    """One turn of a saw made of its first n overtones, read off below instead of adding up every sine for every sample."""
+    k = np.arange(1, n + 1)
+    c = np.zeros(8193, complex)
+    c[k] = -.5j / k * 16384
+    y = np.fft.irfft(c, 16384)
+    return np.append(y, y[0])
+
+
 def saws(m, d, voices=7, spread=.14, bright=36):
     """A stack of slightly detuned saws, without the harsh mirror tones (built from its overtones)."""
     t = T(d)
@@ -85,9 +102,10 @@ def saws(m, d, voices=7, spread=.14, bright=36):
     for v in range(voices):
         k = (v / (voices - 1) - .5) * 2 if voices > 1 else 0
         f = hz(m + k * spread)
-        n = np.arange(1, min(bright, int(15000 / f)) + 1)
-        ph = RNG.random() * 2 * np.pi
-        y = (np.sin(2 * np.pi * f * n[:, None] * t + n[:, None] * ph) / n[:, None]).sum(0)
+        x = (f * t + RNG.random()) % 1 * 16384
+        i = x.astype(np.int64)
+        w = _saw(max(1, min(bright, int(15000 / f))))
+        y = w[i] + (w[i + 1] - w[i]) * (x - i)
         out += pan(y, k * .8)
     return out / voices
 

@@ -47,7 +47,7 @@ For an agent that makes motion. Six tools, no fixed list of effects and nothing 
 | `motion_study` | Watches a link, file, web page or scene and returns the whole story: every shot, how it changes, pace, beat, colours, sound, with labelled boards | about 20 s for 30 s of film |
 | `motion_look` | Any moments, sharp, in full or enlarged; several films side by side | 1-4 s |
 | `motion_follow` | The exact path of one thing or of everything on screen: start, length, easing or spring, ready to paste | 3-12 s |
-| `film_make` | Renders a `.html` page (CSS, GSAP, three.js, canvas) or a `.js` scene of our engine to video, with motion blur, sound and a report of what came out | a draft takes about as long as the film |
+| `film_make` | Renders a `.html` page (CSS, GSAP, three.js, canvas) or a `.js` scene of our engine to video, with motion blur, sound and a report of what came out (cut-off or covered text, jumps, stills, drowned sounds, a picture of the sound). Can make only a part, or only the sound | a draft takes about as long as the film, a final 1 to 4 times that |
 | `motion_compare` | Two films next to each other, in pictures and numbers | about 20 s |
 | `film_guide` | How to write a scene ([the guide](motiontrack/film/GUIDE.md)) | |
 

@@ -117,6 +117,50 @@ def test_any_page_becomes_a_film(tmp_path):
     assert np.abs(np.diff(row)).max() < 200                             # and smeared, because it is fast
 
 
+def test_page_faults_are_found_and_named(tmp_path):
+    browser()
+    from motiontrack.film.make import make, only_sound
+    from motiontrack.film.sound import SR
+    p = tmp_path / 'q.html'
+    p.write_text('''<body style="margin:0;font:60px Arial;white-space:nowrap"><h1 style="position:absolute;left:20px;top:20px;margin:0;font-size:60px">Hello there</h1><p style="position:absolute;left:150px;top:36px;margin:0">another line</p>
+    <div style="position:absolute;left:500px;top:240px">cut off here</div><div style="position:absolute;left:20px;top:200px">under a box</div><i style="position:absolute;left:100px;top:180px;width:90px;height:90px;background:red"></i><div style="position:absolute;left:20px;top:290px">quite fine</div>
+    <script>window.FILM={w:640,h:360,fps:30,dur:.8}</script>''', encoding='utf-8')
+    text, _ = make(p, tmp_path / 'q.mp4', draft=True)
+    L = {x.split(':')[0].split(' still and ')[1]: x for x in text.split('\n') if x.startswith('Text that')}
+    assert 'Hello there / another line' in L['runs into other text'] and 'cut off here' in L['cut off by the frame'] and 'under a box' in L['partly covered'] and 'quite fine' not in text, text
+    song = tmp_path / 'q.sound.py'
+    song.write_text('import motiontrack.film.sound as s\ndef make(f):\n    return s.kick() * s.clap()\n', encoding='utf-8')
+    with pytest.raises(RuntimeError, match=r'q\.sound\.py:3: return s\.kick'):
+        make(p, tmp_path / 'q.mp4', draft=True)
+    song.write_text('import motiontrack.film.sound as s\ndef make(f):\n    t = s.Track(2)\n    t.add(.3, s.both(s.kick(), s.clap()), .5)\n    return t.x\n', encoding='utf-8')
+    before = Source(tmp_path / 'q.mp4').at([.5])[0]
+    only_sound(p, tmp_path / 'q.mp4')                                   # new sound, same picture
+    with Source(tmp_path / 'q.mp4') as v:
+        assert v.has_sound and np.array_equal(v.at([.5])[0], before) and abs(int(np.argmax(np.abs(v.sound()[:, 0]) > .05)) / SR - .3) < .05
+
+
+def test_a_page_film_is_every_frame_in_its_place(tmp_path):
+    """Several helpers draw it in pieces: the joined film has to show frame k at time k, whoever drew it."""
+    browser()
+    (tmp_path / 'r.html').write_text('''<body style="margin:0;background:#000"><canvas id=c width=640 height=360></canvas><script>window.FILM={w:640,h:360,fps:60,dur:4};
+    const g=c.getContext('2d');function f(t){const k=Math.round(t*60/1000);g.fillStyle='#000';g.fillRect(0,0,640,360);g.fillStyle='#fff';for(let b=0;b<8;b++)if(k>>b&1)g.fillRect(b*80,0,80,360);requestAnimationFrame(f)}requestAnimationFrame(f)</script>''', encoding='utf-8')
+    with Source(tmp_path / 'r.html') as s:
+        s.video(tmp_path / 'r.mp4', blur=0)
+        s.again()
+    with Source(tmp_path / 'r.mp4') as v:
+        t, V = v.all(320)
+    k = ((V[:, 90, 20::40, 0] > 128) * (1 << np.arange(8))).sum(1)
+    assert len(k) == 240 and np.abs(np.diff(k)).max() == 1 and np.abs(k - np.arange(240)).max() <= 1, k
+
+
+def test_a_hard_cut_stays_hard(tmp_path):
+    browser()
+    (tmp_path / 'cut.js').write_text("window.FILM={w:64,h:36,fps:30,dur:1,cuts:[.51],draw(t,S){S.bg(t<.51?'#ff0000':'#0000ff')}}", encoding='utf-8')
+    with Source(tmp_path / 'cut.js') as s:
+        a = np.stack([s.at([i / 30], 64)[0][18, 30] for i in range(12, 19)]).astype(int)
+    assert all(min(p[0], p[2]) < 5 and max(p[0], p[2]) > 250 for p in a), a
+
+
 def test_own_shader_shape_and_finish(tmp_path):
     browser()
     (tmp_path / 'f.js').write_text('''window.FILM={w:320,h:180,fps:30,dur:1,post:'vec3 post(vec3 c, vec2 uv){ return uv.x>.5 ? c : vec3(0.,0.,1.); }',
@@ -128,6 +172,12 @@ def test_own_shader_shape_and_finish(tmp_path):
     assert a[90, 40, 2] > 240 and a[90, 40, 0] < 10                    # the finishing pass
     assert a[170, 170, 0] > 220 and a[8, 170, 0] < 30                  # the shader, y down
     assert a[30, 280, 1] > 240                                         # the canvas
+    (tmp_path / 'g.js').write_text("window.FILM={w:64,h:36,fps:30,dur:1,draw(t,S){S.bg('#ff0000')}}", encoding='utf-8')
+    with Source(tmp_path / 'g.js') as s:
+        assert s.at([0])[0][9, 9, 0] > 250
+        (tmp_path / 'g.js').write_text("window.FILM={w:64,h:36,fps:30,dur:2,draw(t,S){S.bg('#0000ff')}}", encoding='utf-8')
+        s.again()                                                       # changed on disk: read anew, not remembered
+        assert s.at([0])[0][9, 9, 2] > 250 and s.dur == 2
     (tmp_path / 'bad.js').write_text("window.FILM={dur:1,draw(t,S){\n  S.text(oops, {size: 20});\n}}", encoding='utf-8')
     with pytest.raises(RuntimeError, match=r'oops.*bad\.js:2'):
         Source(tmp_path / 'bad.js')

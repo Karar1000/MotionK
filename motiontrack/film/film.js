@@ -222,8 +222,8 @@
       const gl = this.gl, u = this.P.u, a = o.a === undefined ? 0 : o.a, b = o.b === undefined ? 1 : o.b; let L = pts.L; if (!L) { L = [0]; for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])); pts.L = L; }
       const T = L[L.length - 1], s = a * T, e = b * T; if (e <= s) return; gl.uniform1f(u.rad, o.w / 2);
       const at = d => { let i = 1; while (i < L.length - 1 && L[i] < d) i++; const k = (d - L[i - 1]) / (L[i] - L[i - 1] || 1); return [mix(pts[i - 1][0], pts[i][0], k), mix(pts[i - 1][1], pts[i][1], k)]; };
-      const film = o.fill && o.fill.film; if (film) this.paint(o.fill); else gl.uniform1i(u.film, 0); const C = (film ? ['#fff', '#fff'] : Array.isArray(o.fill) ? o.fill : [o.fill, o.fill]).map(hex), hue = k => { const q = clamp(k) * (C.length - 1), i = Math.min(C.length - 2, Math.floor(q)); return C[i].map((v, j) => mix(v, C[i + 1][j], q - i)); }; let p = at(s); gl.uniform1i(u.grad, 0);
-      for (let i = 1; i < L.length; i++) { if (L[i] <= s) continue; const q = L[i] >= e ? at(e) : pts[i], k = (L[i - 1] + L[i]) / 2 / T, cx = (p[0] + q[0]) / 2, cy = (p[1] + q[1]) / 2; if (film) gl.uniform2f(u.fo, cx + (o.fill.at ? o.fill.at[0] : 0), cy + (o.fill.at ? o.fill.at[1] : 0)); else gl.uniform4fv(u.c0, hue(k)); gl.uniform4f(u.seg, p[0] - cx, p[1] - cy, q[0] - cx, q[1] - cy); this.push({ x: cx, y: cy, z: o.z || 0 }); this.quad(3, Math.abs(p[0] - q[0]) + 1, Math.abs(p[1] - q[1]) + 1, { o: o.o, blur: o.blur, glow: o.glow }, o.w / 2 + 3); this.pop(); p = q; if (L[i] >= e) break; }
+      const film = o.fill && o.fill.film; gl.uniform1i(u.film, 0); const go = film ? this.t * (o.fill.speed === undefined ? 1.6 : o.fill.speed) * .12 : 0, C = (film ? (film === 'pearl' ? ['#8fd3ff', '#c3a6ff', '#ffb0e4', '#ffd6a0', '#b4ffd8', '#8fd3ff'] : ['#2f6bff', '#8a3dff', '#ff4fa3', '#ffb03a', '#25c9a0', '#2f6bff']) : Array.isArray(o.fill) ? o.fill : [o.fill, o.fill]).map(hex), hue = k => { if (film) { k = k * T / (3 * (o.fill.size || 300)) - go; k -= Math.floor(k); } const q = clamp(k) * (C.length - 1), i = Math.min(C.length - 2, Math.floor(q)); return C[i].map((v, j) => mix(v, C[i + 1][j], q - i)); }; let p = at(s); gl.uniform1i(u.grad, 0);
+      for (let i = 1; i < L.length; i++) { if (L[i] <= s) continue; const q = L[i] >= e ? at(e) : pts[i], k = (L[i - 1] + L[i]) / 2 / T, cx = (p[0] + q[0]) / 2, cy = (p[1] + q[1]) / 2; gl.uniform4fv(u.c0, hue(k)); gl.uniform4f(u.seg, p[0] - cx, p[1] - cy, q[0] - cx, q[1] - cy); this.push({ x: cx, y: cy, z: o.z || 0 }); this.quad(3, Math.abs(p[0] - q[0]) + 1, Math.abs(p[1] - q[1]) + 1, { o: o.o, blur: o.blur, glow: o.glow }, o.w / 2 + 3); this.pop(); p = q; if (L[i] >= e) break; }
       gl.uniform1i(u.film, 0);
       return at(e);
     }
@@ -232,14 +232,16 @@
     see(id, m, w, h, al) { const p = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => this.point(m, a * w / 2, b * h / 2)); const X = p.map(q => q[0]), Y = p.map(q => q[1]); (this.track[id] = this.track[id] || []).push([this.at, Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y), al].map(v => Math.round(v * 100) / 100)); }
 
     // how far, in pixels, the fastest thing on screen moves while the shutter is open: that decides how many samples a frame needs
-    speed(t, shutter) { const run = s => { this.dry = []; this.t = s; this.m = ID; this.al = 1; this.bl = 0; this.cl = null; this.stack = []; this.first = false; this.cam({}); this.film.draw(s, this); const d = this.dry; this.dry = null; return d; }; this.at = t; this.gl.useProgram(this.P.p); const a = run(t - shutter / 2), b = run(t + shutter / 2); if (a.length !== b.length) return 60; let m = 0; for (let i = 0; i < a.length; i++) if (a[i][4] || b[i][4]) m = Math.max(m, Math.hypot(a[i][0] - b[i][0], a[i][1] - b[i][1]), Math.hypot(a[i][2] - b[i][2], a[i][3] - b[i][3])); return m; }
+    // the shutter opens on the frame and closes early at a hard cut (FILM.cuts), so two shots never lie on top of each other
+    open(t, sh) { for (const c of this.film.cuts || []) if (c > t + 1e-6 && c < t + sh) sh = c - t; return sh; }
+    speed(t, shutter) { const run = s => { this.dry = []; this.t = s; this.m = ID; this.al = 1; this.bl = 0; this.cl = null; this.stack = []; this.first = false; this.cam({}); this.film.draw(s, this); const d = this.dry; this.dry = null; return d; }; this.at = t; this.gl.useProgram(this.P.p); const a = run(t), b = run(t + this.open(t, shutter) * .999); if (a.length !== b.length) return 60; let m = 0; for (let i = 0; i < a.length; i++) if (a[i][4] || b[i][4]) m = Math.max(m, Math.hypot(a[i][0] - b[i][0], a[i][1] - b[i][1]), Math.hypot(a[i][2] - b[i][2], a[i][3] - b[i][3])); return m; }
 
     // ------------------------------------------------------------ one frame
     frame(t, { n = 24, shutter = 1 / 60, seed = 0, up = true } = {}) {     // up: as seen on the canvas; not up: rows from the top, for pixels()
-      const gl = this.gl, F = this.film; this.at = t;
+      const gl = this.gl, F = this.film; this.at = t; shutter = this.open(t, shutter);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.sum.b); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       for (let i = 0; i < n; i++) { this.first = i === 0;
-        this.begin(t + (n > 1 ? ((i + .5) / n - .5) * shutter : 0), i, n); F.draw(this.t, this);
+        this.begin(t + (n > 1 ? (i + .5) / n * shutter : 0), i, n); F.draw(this.t, this);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.sum.b); gl.useProgram(this.A.p); gl.blendFunc(gl.ONE, gl.ONE); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.one.x); gl.uniform1f(this.A.u.k, 1 / n); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND); gl.useProgram(this.O.p); gl.bindTexture(gl.TEXTURE_2D, this.sum.x); gl.uniform1f(this.O.u.seed, seed % 97 * .013); gl.uniform1i(this.O.u.up, up ? 1 : 0); gl.uniform1f(this.O.u.t, t); gl.uniform2f(this.O.u.view, this.w, this.h); gl.uniform1f(this.O.u.vig, F.vignette || 0); gl.uniform1f(this.O.u.grain, F.grain || 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

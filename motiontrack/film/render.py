@@ -7,9 +7,12 @@ import argparse
 import http.server
 import json
 import math
+import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -52,6 +55,34 @@ def faults(page, errors):
     page.on('console', lambda m: errors.append(m.text[:900]) if m.type == 'error' else None)
 
 
+def _slot():
+    """A browser folder of our own that nobody else uses now. The graphics driver's compiled shaders stay in it, so glass that took ten seconds the first time is there at once."""
+    root = Path(tempfile.gettempdir()) / 'motionk_browser'
+    for k in range(12):
+        d = root / str(k)
+        new = not d.exists()
+        d.mkdir(parents=True, exist_ok=True)
+        lock = open(d / 'in_use', 'a+b')
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            continue
+        if new and k:
+            try:
+                shutil.copytree(root / '0' / 'Default' / 'GPUCache', d / 'Default' / 'GPUCache')
+            except (OSError, shutil.Error):
+                pass
+        return str(d), lock
+    return tempfile.mkdtemp(prefix='motionk_'), None
+
+
 class Film:
     """A film opened in a hidden browser on the graphics card."""
 
@@ -76,6 +107,7 @@ class Film:
                 self.send_response(200)
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -101,15 +133,25 @@ class Film:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         from playwright.sync_api import sync_playwright
         self.pw = sync_playwright().start()
-        self.browser = self.pw.chromium.launch(headless=True, args=[f'--use-angle={gl}', '--ignore-gpu-blocklist', '--enable-gpu'])
-        self.page = self.browser.new_page()
+        folder, self.lock = _slot()
+        self.browser = self.pw.chromium.launch_persistent_context(folder, headless=True, no_viewport=True, args=[f'--use-angle={gl}', '--ignore-gpu-blocklist', '--enable-gpu', '--disk-cache-size=1'])
+        self.page = self.browser.pages[0] if self.browser.pages else self.browser.new_page()
         self.errors = []
         faults(self.page, self.errors)
-        self.page.goto(f'http://127.0.0.1:{self.server.server_port}/?k={scale}', timeout=240000)
+        self.scale = scale
         try:
+            self.again()
+        except Exception:
+            self.close()
+            raise
+
+    def again(self):
+        """Read the scene from disk once more, in the browser that is already warm: shaders it has seen before cost nothing now."""
+        self.errors.clear()
+        try:
+            self.page.goto(f'http://127.0.0.1:{self.server.server_port}/?k={self.scale}', timeout=240000)
             self.info = self.page.evaluate('window.ready')
         except Exception as e:
-            self.close()
             raise RuntimeError(f'the film does not start: {self.errors or e}') from None
         self.w, self.h, self.fps = self.info['w'], self.info['h'], self.info['fps']
         self.W, self.H = self.info['W'], self.info['H']            # what is really drawn
@@ -125,6 +167,8 @@ class Film:
         self.browser.close()
         self.pw.stop()
         self.server.shutdown()
+        if self.lock:
+            self.lock.close()
 
     def pictures(self, frames, n=24):
         """The frames as arrays, height x width x 3 (RGB)."""

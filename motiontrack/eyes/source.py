@@ -9,6 +9,7 @@
 import base64
 import io
 import json
+import os
 import re
 import subprocess
 import threading
@@ -20,7 +21,7 @@ import numpy as np
 
 HERE = Path(__file__).parent
 RATE = 48000
-GPU = ['--use-angle=d3d11', '--ignore-gpu-blocklist', '--enable-gpu', '--autoplay-policy=no-user-gesture-required']
+GPU = (['--use-angle=d3d11'] if os.name == 'nt' else []) + ['--ignore-gpu-blocklist', '--enable-gpu', '--autoplay-policy=no-user-gesture-required']
 
 
 def _decode(b):
@@ -68,12 +69,14 @@ class VideoFile(Source):
         self.fps = a / b if b else 30.
         self.dur = float(v.get('duration') or d['format'].get('duration') or 0)
         self.has_sound = any(s['codec_type'] == 'audio' for s in d['streams'])
+        known = v.get('color_space') not in (None, 'unknown', 'reserved')
+        self.exact = ('' if known or self.h < 720 or v.get('pix_fmt', '').startswith(('gbr', 'rgb')) else 'in_color_matrix=bt709:') + 'flags=area+accurate_rnd+full_chroma_int+full_chroma_inp'
 
     def all(self, width=320, first=0., last=None, most=60.):
         last = min(self.dur, self.dur if last is None else last)
         w, h = width // 2 * 2, round(width * self.h / self.w / 2) * 2
         fps = min(self.fps, most)
-        p = subprocess.run(['ffmpeg', '-v', 'error', '-hwaccel', 'auto', '-ss', f'{first:.4f}', '-t', f'{last - first:.4f}', '-i', self.what, '-an', '-sn', '-vf', (f'fps={fps},' if fps < self.fps else '') + f'scale={w}:{h}:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
+        p = subprocess.run(['ffmpeg', '-v', 'error', '-hwaccel', 'auto', '-ss', f'{first:.4f}', '-t', f'{last - first:.4f}', '-i', self.what, '-an', '-sn', '-vf', (f'fps={fps},' if fps < self.fps else '') + f'scale={w}:{h}:{self.exact}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
         a = np.frombuffer(p.stdout, np.uint8)
         a = a[:len(a) // (w * h * 3) * (w * h * 3)].reshape(-1, h, w, 3)
         if not len(a):
@@ -85,7 +88,7 @@ class VideoFile(Source):
 
         def one(t):
             t = min(max(t, 0), max(0, self.dur - 1.2 / self.fps))
-            p = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{t:.4f}', '-i', self.what, '-frames:v', '1', '-vf', f'scale={w}:-2:flags=area', '-f', 'image2pipe', '-c:v', 'bmp', '-'], capture_output=True)
+            p = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{t:.4f}', '-i', self.what, '-frames:v', '1', '-vf', f'scale={w}:-2:{self.exact},format=rgb24', '-f', 'image2pipe', '-c:v', 'bmp', '-'], capture_output=True)
             return _decode(p.stdout)
         with ThreadPoolExecutor(6) as ex:
             return list(ex.map(one, times))
@@ -254,27 +257,45 @@ class Link(Source):
 
 
 class FilmFile(Source):
-    """A film of ours (JavaScript that sets window.FILM), drawn on request."""
+    """A film of ours (JavaScript that sets window.FILM), drawn on request: small pictures at half size, large ones in full."""
 
-    def __init__(self, what, samples=10, scale=1, **k):
-        from motiontrack.film.render import Film
+    def __init__(self, what, samples=10, **k):
         self.what, self.n = str(what), samples
-        self.ex = ThreadPoolExecutor(1)
-        self.f = self.ex.submit(Film, self.what, 'd3d11', scale).result()
-        self.w, self.h, self.fps, self.dur = self.f.w, self.f.h, self.f.fps, self.f.info['dur']
+        self.films = {}                                                    # share of the size -> (its thread, the film)
+        f = self._film(.5)[1]
+        self.w, self.h, self.fps, self.dur = f.w, f.h, f.fps, f.info['dur']
+
+    def _film(self, scale):
+        if scale not in self.films:
+            from motiontrack.film.render import Film
+            ex = ThreadPoolExecutor(1)
+            try:
+                self.films[scale] = ex, ex.submit(Film, self.what, 'd3d11', scale).result()
+            except Exception:
+                ex.shutdown(wait=False)
+                raise
+        return self.films[scale]
+
+    def again(self):
+        """The scene has changed on disk."""
+        for ex, f in self.films.values():
+            ex.submit(f.again).result()
+        self.w, self.h, self.fps, self.dur = f.w, f.h, f.fps, f.info['dur']
 
     @property
     def errors(self):
-        return self.f.errors
+        return [e for _, f in self.films.values() for e in f.errors]
 
     def _pics(self, times, w, n):
         from PIL import Image
+        w = min(w, self.w)
+        ex, f = self._film(.5 if w <= self.w * .5 else 1)
         h = round(self.h * w / self.w / 2) * 2
-        p = self.ex.submit(self.f.pictures, [min(round(t * self.fps), self.f.frames - 1) for t in times], n).result()
+        p = ex.submit(f.pictures, [min(round(t * self.fps), f.frames - 1) for t in times], n).result()
         return [q if w == q.shape[1] else np.asarray(Image.fromarray(q).resize((w, h), Image.BOX if w * 2 < q.shape[1] else Image.LANCZOS)) for q in p]
 
     def at(self, times, width=None):
-        return self._pics(times, min(width or self.w, self.f.W), self.n)
+        return self._pics(times, width or self.w, 6 if width and width * 3 < self.w else self.n)
 
     def all(self, width=320, first=0., last=None, most=30.):
         last = min(self.dur, self.dur if last is None else last)
@@ -282,8 +303,10 @@ class FilmFile(Source):
         return t, np.stack(self._pics(t, width // 2 * 2, 4))
 
     def close(self):
-        self.ex.submit(self.f.close).result()
-        self.ex.shutdown(wait=False)
+        for ex, f in self.films.values():
+            ex.submit(f.close).result()
+            ex.shutdown(wait=False)
+        self.films = {}
 
 
 class Pictures(Source):
@@ -311,31 +334,42 @@ class Pictures(Source):
             return i / self.fps, np.stack(list(ex.map(lambda k: self._one(k, width // 2 * 2), i)))
 
 
+INFO = "(()=>{const f=window.FILM||{},o={dur:f.dur||window.DURATION||0};for(const k of ['w','h','fps','bpm','sounds','music','scenes'])o[k]=f[k]||null;return JSON.parse(JSON.stringify(o))})()"
+
+
+# every piece of text on the page: [words, left, top, right, bottom, opacity, how much of it something else covers]; leaning text is left out, its box says little
+BOXES = '''(()=>{const G=new Map(),W=document.createTreeWalker(document.body,4),R=document.createRange();let n,k=0;
+while((n=W.nextNode())&&k++<1500){const s=n.nodeValue.trim();if(!s)continue;let e=n.parentElement;if(!e||/SCRIPT|STYLE|TEMPLATE/.test(e.tagName))continue;R.selectNodeContents(n);const q=R.getBoundingClientRect();if(!q.width||!q.height)continue;const r={left:q.left,right:q.right,top:q.top+q.height*.2,bottom:q.bottom-q.height*.18,height:q.height*.62};
+while(e.parentElement&&e.parentElement!==document.body&&/^inline/.test(getComputedStyle(e).display))e=e.parentElement;const g=G.get(e);
+if(g){g[0]+=(r.left-g[3]>r.height*.12||r.top>g[4]-r.height*.4?' ':'')+s;g[1]=Math.min(g[1],r.left);g[2]=Math.min(g[2],r.top);g[3]=Math.max(g[3],r.right);g[4]=Math.max(g[4],r.bottom)}else G.set(e,[s,r.left,r.top,r.right,r.bottom])}
+const O=[];for(const [e,g] of G){if(O.length>150)break;let o=1,a=0;for(let q=e;q;q=q.parentElement){const c=getComputedStyle(q);if(c.visibility==='hidden'&&q===e)o=0;o*=+c.opacity;if(c.transform!=='none'){const M=new DOMMatrix(c.transform);a+=Math.atan2(M.b,M.a)*57.3;if(Math.abs(M.m34)+Math.abs(M.m13)+Math.abs(M.m23)>.0001)a+=400}}if(o<.05||Math.abs((a+540)%360-180)>3||Math.abs(a)>360)continue;
+let c=0,m=0;for(let i=1;i<10;i+=2){const x=g[1]+(g[3]-g[1])*i/10,y=(g[2]+g[4])/2;if(x<0||y<0||x>=innerWidth||y>=innerHeight)continue;m++;for(let t=document.elementFromPoint(x,y);t&&t!==e&&!e.contains(t)&&!t.contains(e);t=t.parentElement){const s=getComputedStyle(t);if(/^(IMG|CANVAS|VIDEO|svg|path|circle|rect)$/.test(t.tagName)||s.backgroundImage!=='none'||!/^(transparent|rgba\\(.*, 0(\\.[0-4]\\d*)?\\))$/.test(s.backgroundColor)){c++;break}}}
+O.push([g[0].slice(0,40),...g.slice(1,5).map(v=>Math.round(v*10)/10),Math.round(o*100)/100,m?c/m:0])}return O})()'''
+
+
 class Page(Source):
     """A web page or an HTML file on a frozen clock: whatever draws it (CSS, GSAP, three.js, canvas), every frame comes out exact.
 
     `dur` seconds are shown (a page can say it itself with window.DURATION); `scroll` pixels a second for a page that moves when scrolled.
     """
 
-    def __init__(self, what, dur=None, fps=None, size=None, scroll=0, hands=5, **k):
+    def __init__(self, what, dur=None, fps=None, size=None, scroll=0, hands=None, **k):
         from motiontrack.web.recorder import _CHROMIUM_ARGS
-        self.what, self.fps, (self.w, self.h), self.scroll, self.hands, self.errors = str(what), fps or 60., size or (1920, 1080), scroll, hands, []
-        self.args = _CHROMIUM_ARGS
+        self.what, self.fps, (self.w, self.h), self.scroll, self.hands, self.errors = str(what), fps or 60., size or (1920, 1080), scroll, hands or max(1, min(8, (os.cpu_count() or 4) // 2)), []
+        self.args = _CHROMIUM_ARGS + GPU + ['--enable-gpu-rasterization']
         self.url = self.what if re.match(r'\w+://', self.what) else Path(self.what).resolve().as_uri()
-        self.windows = []
-        w = self._window()
-        self.info = w.run(lambda: w.page.evaluate("(()=>{const f=window.FILM||{},o={dur:f.dur||window.DURATION||0};for(const k of ['w','h','fps','bpm','sounds','music','scenes'])o[k]=f[k]||null;return JSON.parse(JSON.stringify(o))})()"))
+        self.given = dur, fps
+        w = self.window = self._window()
+        self.info = w.run(lambda: w.page.evaluate(INFO))
         self.dur = dur or self.info['dur'] or 8.
         self.fps = float(fps or self.info['fps'] or 60)
         want = size or (self.info['w'] or self.w, self.info['h'] or self.h)
         if tuple(want) != (self.w, self.h):                 # the page knows its own size: open it again that way
             self.w, self.h = want
             w.close()
-            self.windows = []
             self.errors.clear()
-            w = self._window()
+            self.window = self._window()
         self.info.update(w=self.w, h=self.h, fps=self.fps, dur=self.dur)
-        self.ready = [w]
 
     def _window(self):
         b = Browser(self.args)
@@ -345,150 +379,248 @@ class Page(Source):
             c.add_init_script((HERE.parent / 'web' / 'clock.js').read_text(encoding='utf-8'))
             b.page = c.new_page()
             from motiontrack.film.render import faults
-            faults(b.page, self.errors if not self.windows else [])
+            faults(b.page, self.errors)
             b.cdp = c.new_cdp_session(b.page)
-            try:
-                b.page.goto(self.url, wait_until='load', timeout=25000)
-            except Exception:
-                b.page.wait_for_selector('body', timeout=5000, state='attached')
-            b.page.evaluate('Promise.race([window.__motionk.wait(8000),Promise.all([document.fonts.ready,window.READY])])')
-            b.ms = -1.
-            for k in range(10):                             # the first pictures after loading may be empty
-                if b.cdp.send('HeadlessExperimental.beginFrame', {'frameTimeTicks': 1e7 - (10 - k) * 16, 'interval': 16, 'screenshot': {'format': 'jpeg'}}).get('screenshotData'):
-                    break
+            b.base, b.ms = 1e7, 0.
+            self._load(b)
         b.run(f)
-        self.windows.append(b)
         return b
 
-    def _frames(self, b, want, take, fmt='jpeg'):
-        """Move window `b` forward through the times `want` (ms); `take(ms, picture)` for each. Every frame in between is stepped too, so pages that count frames stay right."""
-        want = sorted(set(want))
+    def _load(self, b):
+        """The page from the start (again), in a window that is open already."""
+        b.base += b.ms + 1000
+        try:
+            b.page.goto(self.url, wait_until='load', timeout=25000)
+        except Exception:
+            b.page.wait_for_selector('body', timeout=5000, state='attached')
+        b.page.evaluate('Promise.race([window.__motionk.wait(8000),Promise.all([document.fonts.ready,window.READY])])')
+        b.ms = -1.
+        for k in range(10):                             # the first pictures after loading may be empty
+            if b.cdp.send('HeadlessExperimental.beginFrame', {'frameTimeTicks': b.base - (10 - k) * 16, 'interval': 16, 'screenshot': {'format': 'jpeg'}}).get('screenshotData'):
+                break
+
+    def again(self):
+        """The page has changed on disk."""
+        self.errors.clear()
+        b = self.window
+        b.run(lambda: self._load(b))
+        i = b.run(lambda: b.page.evaluate(INFO))
+        if (i['w'] or self.w, i['h'] or self.h) != (self.w, self.h):
+            raise RuntimeError('another size')
+        self.dur, self.fps = self.given[0] or i['dur'] or 8., float(self.given[1] or i['fps'] or 60)
+        self.info = {**i, 'w': self.w, 'h': self.h, 'fps': self.fps, 'dur': self.dur}
+
+    def _frames(self, want, take, fmt='jpeg', seen=None):
+        """Move the page forward through the times `want` (ms); `take(ms, picture)` for each. Every frame in between is stepped too, so pages that count frames stay right."""
+        b, want = self.window, sorted(set(want))
         if want and want[0] <= b.ms:                        # time only goes forwards: start over
-            b.close()
-            self.windows.remove(b)
-            b = self._window()
+            b.run(lambda: self._load(b))
 
         def f():
             step, last, k = 1000 / self.fps, None, int(b.ms // (1000 / self.fps)) + 1
             for ms in want:
+                between = []
                 while k * step < ms - .4 * step:
                     if k * step > b.ms:
-                        self._tick(b, k * step)
+                        between.append(k * step)
                     k += 1
+                for x in range(0, len(between), 12):        # frames nobody looks at: the page lives through them, the browser draws only now and then
+                    self._tick(b, between[x:x + 12])
                 r = self._tick(b, ms, fmt)
                 if not r:                                   # nothing moved, so the browser sends nothing
                     r = last or b.cdp.send('Page.captureScreenshot', {'format': fmt})['data']
                 last = r
                 take(ms, base64.b64decode(r))
+                if seen and round(ms / step) % max(1, round(self.fps / 10)) == 0:
+                    seen(ms, b.page.evaluate(BOXES))
                 while k * step <= b.ms + 1e-6:
                     k += 1
         b.run(f)
-        return b
 
     def _tick(self, b, ms, fmt=None):
-        b.page.evaluate('async t=>{await __motionk.setTime(t);__motionk.step(t);if(window.__motionkSeek)__motionkSeek(t);' + (f'scrollTo(0,t/1000*{self.scroll})' if self.scroll else '') + '}', ms)
-        a = {'frameTimeTicks': 1e7 + ms, 'interval': 1000 / self.fps}
+        T = ms if isinstance(ms, list) else [ms]
+        ms = T[-1]
+        b.page.evaluate('async T=>{for(const t of T){await __motionk.setTime(t);__motionk.step(t);if(window.__motionkSeek)__motionkSeek(t);' + (f'scrollTo(0,t/1000*{self.scroll})' if self.scroll else '') + '}}', T)
+        a = {'frameTimeTicks': b.base + ms, 'interval': 1000 / self.fps}
         if fmt:
             a['screenshot'] = {'format': fmt, 'optimizeForSpeed': True, **({'quality': 96} if fmt == 'jpeg' else {})}
         b.ms = ms
         return b.cdp.send('HeadlessExperimental.beginFrame', a).get('screenshotData')
 
-    def _spread(self, n):
-        """n windows, ready to go."""
-        with ThreadPoolExecutor(n) as ex:
-            return self.ready[:n] + list(ex.map(lambda _: self._window(), range(n - len(self.ready[:n]))))
-
     def frames(self, idx, width=None, fmt='jpeg'):
         import cv2
+        from .hand import Hands
         out, w = {}, width or self.w
-        dec = ThreadPoolExecutor(6)
+        dec = ThreadPoolExecutor(8)
 
-        def take(i, raw):
-            def g():
-                a = _decode(raw)
-                return a if w >= a.shape[1] else cv2.resize(a, (w, round(a.shape[0] * w / a.shape[1] / 2) * 2), interpolation=cv2.INTER_AREA)
-            out[i] = dec.submit(g)
-        ms = {round(i * 1000 / self.fps, 6): i for i in idx}
-        put = lambda t, raw: take(ms[t], raw)
-        n = max(1, min(self.hands, len(ms) // 40))
-        with ThreadPoolExecutor(n) as ex:
-            self.ready = list(ex.map(lambda x: self._frames(*x), zip(self._spread(n), [list(p) for p in np.array_split(sorted(ms), n)], [put] * n, [fmt] * n)))
+        def picture(raw):
+            a = _decode(raw)
+            return a if w >= a.shape[1] else cv2.resize(a, (w, round(a.shape[0] * w / a.shape[1] / 2) * 2), interpolation=cv2.INTER_AREA)
+        ms = {round(i * 1000 / self.fps, 6): i for i in sorted(set(idx))}
+
+        def take(t, raw):
+            out[ms[t]] = dec.submit(picture, raw)
+        n = min(self.hands, len(ms) // 40)
+        if n < 2:
+            self._frames(list(ms), take, fmt)
+        else:
+            H = Hands(self, n)
+            try:
+                H.draw([list(q) for q in np.array_split(list(ms), n)], take, fmt)
+            finally:
+                H.close()
         return [out[i].result() for i in idx]
 
     def video(self, out, sound=None, blur=.5, most=12, first=0, last=None, quality=16):
         """The page as a video. `blur` = part of a frame the shutter is open (0 = none); the faster something moves, the more moments are averaged."""
-        import cv2
+        from .hand import Hands
         t0 = time.time()
-        last = round(self.dur * self.fps) if last is None else last
-        out, step, F = Path(out), 1000 / self.fps, list(range(first, last))
-        pool = ThreadPoolExecutor(12)
+        out, last = Path(out), round(self.dur * self.fps) if last is None else last
+        blocks = np.array_split(np.arange(first, last), max(1, -(-(last - first) // 900)))     # a long film in pieces, so memory stays small
+        parts, K, self.boxes = [], [], {}
+        H = Hands(self, max(1, min(self.hands, (last - first) // 25)))
+        try:
+            for i, F in enumerate(blocks):
+                p, k = self._piece(H, [int(f) for f in F], out.with_name(f'{out.stem}.part{i}'), blur, most, quality)
+                parts += p
+                K.append(k)
+        except BaseException:
+            for p in out.parent.glob(f'{out.stem}.part*'):
+                p.unlink(missing_ok=True)
+            raise
+        finally:
+            H.close()
+        self.samples = np.concatenate(K)
+        lst = out.with_suffix('.txt')
+        lst.write_text(''.join(f"file '{p.resolve().as_posix()}'\nduration {d:.6f}\n" for p, d in parts), encoding='utf-8')
+        subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(lst)] + (['-i', str(sound)] if sound else []) + ['-c:v', 'copy'] + (['-c:a', 'aac', '-b:a', '320k', '-shortest'] if sound else []) + ['-movflags', '+faststart', str(out)], check=True)
+        for p in [lst, *(p for p, _ in parts)]:
+            p.unlink()
+        return time.time() - t0
 
-        def shoot(times, take):
-            n = max(1, min(self.hands, len(times) // 25))
-            parts = [list(q) for q in np.array_split(sorted(times), n) if len(q)]
-            with ThreadPoolExecutor(n) as ex:
-                self.ready = list(ex.map(lambda x: self._frames(*x), zip(self._spread(n), parts, [take] * n, ['png'] * n)))
-        # first every frame once, sharp; that shows how fast things go. Then the extra moments for the fast ones
-        raw, grey = {f: [] for f in F}, {}
+    def _piece(self, H, F, stem, blur, most, quality):
+        import cv2
+        step, n = 1000 / self.fps, min(len(H.p), max(1, len(F) // 12))
+        pool, lock = ThreadPoolExecutor(12), threading.Condition()
+        raw, grey, own = {f: [] for f in F}, {}, threading.local()
 
-        def small(f, b):
+        def small(b):
             a = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
             return cv2.cvtColor(cv2.resize(a, (self.w // 4, self.h // 4), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
 
         def take(ms, b):
+            if broken:
+                raise broken[0]
             f = int((ms + 1e-4) // step)
-            raw[f].append(b)
             if blur and f not in grey:
-                grey[f] = pool.submit(small, f, b)
-        shoot([f * step for f in F], take)
-        K = np.ones(len(F), int)
-        if blur:
-            def speed(f):
-                a, b = grey[f].result(), grey[f + 1].result()
-                if np.array_equal(a, b):
-                    return 0.
-                v = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST).calc(a, b, None)
-                return 4 * float(np.percentile(np.hypot(v[..., 0], v[..., 1]), 99.5))
-            v = np.array(list(pool.map(speed, F[:-1])) + [0.]) if len(F) > 1 else np.zeros(1)
-            v = np.maximum(v, np.concatenate([[0], v[:-1]]))
-            K = np.clip(np.ceil(v * blur / 3), 1, most).astype(int)
-            extra = [(f + j * blur / k) * step for f, k in zip(F, K) for j in range(1, k)]
-            if extra:
-                shoot(extra, take)
-        self.samples = K
+                grey[f] = pool.submit(small, b)
+            with lock:
+                raw[f].append(b)
+                lock.notify_all()
 
         def whole(f):
-            s = None
-            for b in raw.pop(f):
+            B = raw.pop(f)
+            m = own.m = getattr(own, 'm', None)                             # each thread keeps its big array: asking for a new one costs more than the sum
+            if m is None:
+                m = own.m = np.empty((self.h, self.w, 3), np.uint16)
+            for j, b in enumerate(B):
                 a = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
                 if a.shape[:2] != (self.h, self.w):
                     a = cv2.resize(a, (self.w, self.h))
-                n, s = (1, a) if s is None else (n + 1, s.astype(np.uint16) + a)
-            return a if n == 1 else ((s + n // 2) // n).astype(np.uint8)
-        E = np.array_split(F, 3 if len(F) > 150 else 1)
-        parts = [out.with_name(f'{out.stem}.part{i}.mp4') for i in range(len(E))]
-        enc = ['-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'vbr', '-cq', str(quality), '-b:v', '0', '-spatial-aq', '1', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']
+                if len(B) > 1:
+                    m.__setitem__(..., a) if j == 0 else cv2.add(m, a, dst=m, dtype=cv2.CV_16U)
+            return a if len(B) == 1 else cv2.convertScaleAbs(m, alpha=1 / len(B))
+        enc = ['-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'vbr', '-cq', str(quality), '-b:v', '0', '-spatial-aq', '1']
+        soft = ['-c:v', 'libx264', '-preset', 'fast', '-crf', str(quality)]
+        broken = []
 
-        def write(i):
-            p = subprocess.Popen(['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{self.w}x{self.h}', '-r', str(self.fps), '-i', '-', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', *enc, str(parts[i])], stdin=subprocess.PIPE)
-            wait = []
-            for f in E[i]:
-                wait.append(pool.submit(whole, int(f)))
-                if len(wait) > 8:
-                    p.stdin.write(wait.pop(0).result().data)
-            for w in wait:
-                p.stdin.write(w.result().data)
-            p.stdin.close()
-            if p.wait():
-                raise RuntimeError('the video could not be written')
-        with ThreadPoolExecutor(len(E)) as ex:
-            list(ex.map(write, range(len(E))))
-        lst = out.with_suffix('.txt')
-        lst.write_text(''.join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding='utf-8')
-        subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(lst)] + (['-i', str(sound)] if sound else []) + ['-c:v', 'copy'] + (['-c:a', 'aac', '-b:a', '320k', '-shortest'] if sound else []) + ['-movflags', '+faststart', str(out)], check=True)
-        for p in [lst, *parts]:
-            p.unlink()
-        return time.time() - t0
+        def write(i, E):
+            start = lambda e: subprocess.Popen(['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{self.w}x{self.h}', '-r', str(self.fps), '-i', '-', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', *e, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', str(files[i])], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+            p, wait, sent = start(enc), [], []
+
+            def put(a):
+                nonlocal p
+                if len(sent) < 4:
+                    sent.append(a)
+                try:
+                    p.stdin.write(a.data)
+                except OSError:
+                    if len(sent) >= 4:
+                        raise RuntimeError('the video could not be written: ' + p.stderr.read().decode(errors='replace')[-300:]) from None
+                    p = start(soft)                                          # no graphics card that encodes, or too many videos at once
+                    for q in sent:
+                        p.stdin.write(q.data)
+            try:
+                for f in E:                                                  # written as soon as all its moments are there
+                    with lock:
+                        lock.wait_for(lambda: broken or len(raw[f]) >= need[f])
+                    if broken:
+                        return
+                    wait.append(pool.submit(whole, f))
+                    if len(wait) > 6:
+                        put(wait.pop(0).result())
+                for w in wait:
+                    put(w.result())
+                p.stdin.flush()
+            except BaseException as e:
+                with lock:
+                    broken.append(e)
+                    lock.notify_all()
+                raise
+            finally:
+                try:
+                    p.stdin.close()
+                except OSError:
+                    pass
+                said = p.stderr.read().decode(errors='replace')
+                if p.wait() and not broken:
+                    if len(sent) < 4:                                        # a very short piece: the encoder said no only at the end
+                        p = start(soft)
+                        p.communicate(b''.join(q.tobytes() for q in sent))
+                    if p.returncode:
+                        raise RuntimeError('the video could not be written: ' + said[-300:])
+
+        def split(cost):
+            """The frames in stretches that take about equally long."""
+            c = np.cumsum(cost) / sum(cost) * n
+            return [q for q in ([f for f, x in zip(F, c - np.asarray(cost) / sum(cost) * n) if int(min(x + 1e-9, n - 1)) == i] for i in range(n)) if q]
+        writers, jobs, files, K = ThreadPoolExecutor(8), [], [], np.ones(len(F), int)
+
+        def begin(E):
+            files.extend(stem.with_name(f'{stem.name}_{i}.mp4') for i in range(len(E)))
+            jobs.extend(writers.submit(write, i, e) for i, e in enumerate(E))
+        try:
+            # first every frame once, sharp; that shows how fast things go. Then the extra moments for the fast ones
+            need, E = dict.fromkeys(F, 1), split([1] * len(F))
+            if not blur:
+                begin(E)
+            H.draw([[f * step for f in e] for e in E], take, seen=lambda ms, x: self.boxes.__setitem__(ms / 1000, x))
+            if blur:
+                def speed(f):
+                    a, b = grey[f].result(), grey[f + 1].result()
+                    if np.array_equal(a, b):
+                        return 0.
+                    v = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST).calc(a, b, None)
+                    edge = cv2.distanceTransform((cv2.absdiff(a, b) > 48).astype(np.uint8), cv2.DIST_L2, 3).max() * 2     # a plain shape shows no flow inside: there the strip it uncovers is as wide as the step
+                    return 4 * float(max(np.percentile(np.hypot(v[..., 0], v[..., 1]), 99.5), edge))
+                v = np.array(list(pool.map(speed, F[:-1])) + [0.]) if len(F) > 1 else np.zeros(1)
+                v = np.maximum(v, np.concatenate([[0], v[:-1]]))
+                K = np.clip(np.ceil(v * blur / 4), 1, most).astype(int)
+                need = {f: int(k) for f, k in zip(F, K)}
+                E = split(K - .9)
+                begin(E)
+                H.draw([[(f + j * blur / need[f]) * step for f in e for j in range(1, need[f])] for e in E], take, 'jpeg')     # only ever seen averaged
+        except BaseException as e:
+            with lock:
+                broken.append(e)
+                lock.notify_all()
+            raise
+        finally:
+            writers.shutdown()
+            pool.shutdown()
+        for j in jobs:
+            j.result()
+        return [(p, len(e) / self.fps) for p, e in zip(files, E)], K
 
     def at(self, times, width=None):
         return self.frames([round(t * self.fps) for t in times], width)
@@ -499,6 +631,4 @@ class Page(Source):
         return i / self.fps, np.stack(self.frames(list(i), width // 2 * 2))
 
     def close(self):
-        for b in self.windows:
-            b.close()
-        self.windows = []
+        self.window.close()

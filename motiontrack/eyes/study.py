@@ -129,6 +129,7 @@ def study(src, first=0., last=None):
     moves = lambda i, j: (P[i:j, 0].sum(), P[i:j, 1].sum(), float(np.prod(P[i:j, 2])), P[i:j, 3].sum(), float(np.median(P[i:j, 4])) if j > i else 0)
     changes = []
     for i in cut:
+        d = np.abs(I[min(n - 1, i + k)] - I[max(0, i - k)]).max(-1) > 18           # what is different after it
         a, z = max(1, i - 2 * k), min(n, i + 2 * k + 1)
         w = e[a:z]
         one = e[i] / max(1e-6, w.sum())
@@ -142,7 +143,8 @@ def study(src, first=0., last=None):
         m = [q for q in (c['out'], c['in']) if q]
         sl = max((max(abs(q['dx']), abs(q['dy'])) for q in m), default=0)
         zo = max(m, key=lambda q: abs(np.log(max(.01, q['scale']))), default=None)
-        c['kind'] = 'hard cut' if one > .62 and sl < .03 else 'whip' if sl > .12 else ('zoom in' if zo['scale'] > 1 else 'zoom out') if zo and abs(np.log(max(.01, zo['scale']))) > .06 else 'swap' if c['frames'] <= .2 * fps else 'blend'
+        c['kind'] = 'hard cut' if one > .62 and sl < .03 else 'whip' if sl > .12 else ('zoom in' if zo['scale'] > 1 else 'zoom out') if zo and abs(np.log(max(.01, zo['scale']))) > .06 else 'fade or morph' if d.mean() > .5 and c['frames'] > .2 * fps else 'new content' if d.mean() > .5 else 'something new in the same picture'
+        c['share'] = round(float(d.mean()), 2)
         changes.append(c)
     edges = [0] + cut + [n]
     shots = []
@@ -183,20 +185,20 @@ def _font(s):
 
 
 def tile(pics, labels, cols, width, gap=4):
-    """Pictures in a grid, each with its label on it."""
+    """Pictures in a grid, each with its label above it: nothing of the picture is hidden."""
     pics = [Image.fromarray(p) for p in pics]
     h = max(round(width * p.height / p.width) for p in pics)
     rows = -(-len(pics) // cols)
-    im = Image.new('RGB', (cols * (width + gap) - gap, rows * (h + gap) - gap), '#7a7a7a')
-    f = _font(max(12, width // 26))
+    f = _font(max(12, min(22, width // 26)))
+    top = f.size + 8 if any(labels) else 0
+    im = Image.new('RGB', (cols * (width + gap) - gap, rows * (h + top + gap) - gap), '#3a3a3e')
+    d = ImageDraw.Draw(im)
     for i, (p, s) in enumerate(zip(pics, labels)):
         q = p.resize((width, round(width * p.height / p.width)), Image.LANCZOS)
-        d = ImageDraw.Draw(q)
+        x, y = i % cols * (width + gap), i // cols * (h + top + gap)
         if s:
-            x = d.textbbox((0, 0), s, font=f)
-            d.rectangle((0, 0, x[2] + 10, x[3] + 7), fill='#000')
-            d.text((5, 2), s, fill='#ffe14a', font=f)
-        im.paste(q, (i % cols * (width + gap), i // cols * (h + gap)))
+            d.text((x + 5, y + 1), s, fill='#ffe14a', font=f)
+        im.paste(q, (x, y + top))
     return im
 
 
@@ -271,6 +273,11 @@ def run(what, out=None, first=0., last=None, **k):
         for n, im in boards(s, r, T, V):
             p = out / f'{n}.png'
             im.save(p)
+            pics.append(str(p))
+        if r['sound']:
+            from .ears import board
+            p = out / 'sound.png'
+            board(s.sound()[int(first * 48000):int((last or s.dur) * 48000)], [c['t'] for c in r['changes']], first).save(p)
             pics.append(str(p))
     finally:
         if s is not what:

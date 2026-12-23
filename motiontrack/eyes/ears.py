@@ -56,3 +56,45 @@ def listen(x):
     y = x if len(x) % 2 == 0 else x[:-1]
     return {'beat': b if b and b['sure'] >= 2.2 else None, 'hits': hits, 'loud': round(float(_s.loudness(y)), 1), 'balance': [round(float(v), 1) for v in _s.octaves(y)],
             'level': [round(float(v - top), 1) for v in rms], 'turns': turns}
+
+
+def board(x, changes=(), first=0., layers=None, width=2000):
+    """A sound to look at: its pitch over time (bright = loud), hits on top, changes in the picture as yellow lines, and below how loud it is (white; `layers` = other curves by name)."""
+    from PIL import Image, ImageDraw
+    from .study import _font
+    H, h, left, top = 330, 130, 62, 24
+    w, dur = width - left, len(x) / SR
+    _, S, f = _flux(x.mean(1))
+    edges = np.geomspace(35, 16000, H + 1)
+    c = np.concatenate([np.zeros((len(S), 1)), np.cumsum(S ** 2, 1)], 1)
+    k = np.clip(edges / f[1], 0, len(f) - 1)
+    at = c[:, k.astype(int)] + (k % 1) * (c[:, np.minimum(k.astype(int) + 1, len(f))] - c[:, k.astype(int)])
+    P = 10 * np.log10(np.maximum(np.diff(at, axis=1), 0) + 1e-9)
+    P = P - P.max()
+    i = np.linspace(0, len(P), w + 1).astype(int)
+    P = np.stack([P[a:max(a + 1, b)].max(0) for a, b in zip(i, i[1:])], 1)[::-1]
+    v = np.clip((P + 62) / 62, 0, 1)[..., None]
+    im = Image.new('RGB', (width, top + H + h + 26), '#141418')
+    im.paste(Image.fromarray((np.clip(np.concatenate([1.6 * v - .35, 1.7 * v ** 2, .9 * np.sin(np.pi * v * .8) + .3 * v ** 3], 2), 0, 1) * 255).astype(np.uint8)), (left, top))
+    d, s, F = ImageDraw.Draw(im), lambda t: left + t / dur * w, _font(15)
+    for q in (60, 250, 1000, 4000, 12000):
+        y = top + H - np.log(q / 35) / np.log(16000 / 35) * H
+        d.line((left - 6, y, left, y), fill='#999')
+        d.text((6, y - 9), f'{q // 1000}k' if q >= 1000 else str(q), fill='#aaa', font=F)
+    base = top + H + h + 4
+    for q in range(0, int(dur) + 1, max(1, round(dur / 25))):
+        d.line((s(q), base - h, s(q), base), fill='#2c2c33')
+        d.text((s(q) + 3, base + 1), f'{q + first:g}', fill='#aaa', font=F)
+    for t in changes:
+        d.line((s(t - first), top, s(t - first), base), fill='#ffe14a')
+    for t, power, _ in listen(x)['hits']:
+        d.polygon([(s(t) - 5, 3), (s(t) + 5, 3), (s(t), 8 + 14 * power)], fill='#ffffff')
+    n = max(1, int(.05 * SR))
+    for y, colour in [*zip((layers or {}).values(), ('#5aa9ff', '#ff7ab8', '#7be08a')), (x, '#ffffff')]:
+        r = [20 * np.log10(np.sqrt((y[a:a + n * 3] ** 2).mean()) + 1e-6) for a in range(0, max(1, len(y) - n), n)]
+        d.line([(s(j * .05 + .075), base - np.clip((q + 54) / 54, 0, 1) * h) for j, q in enumerate(r)], fill=colour, width=2)
+    X = left + 8
+    for name, colour in [('level', '#fff'), *zip((layers or {}), ('#5aa9ff', '#ff7ab8', '#7be08a')), ('changes in the picture', '#ffe14a')]:
+        d.text((X, base - h + 2), name, fill=colour, font=F)
+        X += d.textlength(name, font=F) + 18
+    return im

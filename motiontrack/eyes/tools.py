@@ -21,7 +21,7 @@ _BOX = {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems':
 TOOLS = [
     _t('motion_study',
        'Watch a whole film, clip or page and get back what an editor would write down: every shot with its times, how it moves and how it hands over to the next, pace and rhythm, tempo and hits of the sound and '
-       'how the changes sit on the beat, colours and loudness. Comes with labelled boards: the story (one or more moments of every shot) and each change in seven pictures. Start here with any reference. '
+       'how the changes sit on the beat, colours and loudness. Comes with labelled boards: the story (one or more moments of every shot), each change in seven pictures, and the sound (pitch over time, hits, level). The boards tell more than the numbers. Start here with any reference. '
        'A link is watched in a hidden browser at 1080p, nothing is saved but the notes; 30 s of film takes about 15-20 s, at most 180 s are read per call. `movement` is the average change of a pixel per 1/30 s (0-255): under .5 is calm, '
        '2 lively, over 10 a rush. The frame of most change marks a change, so the visual start lies a little earlier. Kinds of change are measured from the movement and can be wrong: trust the pictures. '
        'For the exact curve of one thing use motion_follow, for a closer look motion_look.',
@@ -45,9 +45,10 @@ TOOLS = [
        out=dict(_S, description='Path of the JSON file.')),
     _t('film_make',
        'Turn a scene you wrote into a finished video with sound: a .html page (CSS, GSAP, three.js, canvas, WebGL; any page at all) or a .js scene of our film engine. Read film_guide first if you have not. '
-       '`draft` is quick (about as long as the film itself); without it full quality with motion blur (two to three times the length, more with much glass). `first`/`last` make only a part, which is the fastest way to work on one scene. '
-       'Returns what came out, with a sheet of the film: still stretches, single-frame jumps, empty frames, cut-off layers, loudness, sounds that drown, page errors. These are observations, not rules; keep what you meant to do.',
-       ['scene', 'out'], scene=dict(_S, description='Path of the .js or .html file (or an address).'), out=dict(_S, description='Path of the .mp4.'), draft=_B, first=_N, last=_N,
+       '`draft` is quick (about as long as the film itself); without it full quality with motion blur (one to four times the length, most when much moves fast or with much glass). `first`/`last` make only a part, which is the fastest way to work on one scene. '
+       '`sound_only` makes just the sound (seconds): put under the video that is at `out` already, or saved as .wav. '
+       'Returns what came out, with a sheet of the film and a picture of the sound (pitch over time, hits, level, changes in the picture): still stretches, single-frame jumps, empty frames, text that is cut off, covered or runs into other text, loudness, octaves, sounds that drown, page errors. These are observations, not rules; keep what you meant to do.',
+       ['scene', 'out'], scene=dict(_S, description='Path of the .js or .html file (or an address).'), out=dict(_S, description='Path of the .mp4.'), draft=_B, sound_only=_B, first=_N, last=_N,
        sound=dict(_S, description='Sound file to use. Default: <scene>.sound.py beside the scene, else the sounds and music listed in the scene.'),
        blur=dict(_N, description='Pages only: how long the shutter is open, 0-1 of a frame. Default .5.'), duration=dict(_N, description='Pages only, when the page does not say it: s.'),
        fps=dict(_N, description='Pages only.'), size={'type': 'array', 'items': {'type': 'integer'}, 'description': 'Pages only: [w, h].'}, scroll=dict(_N, description='Pages only: scroll this many px per second.')),
@@ -84,6 +85,13 @@ class Shelf:
                 if then == now:
                     self.items[key] = s, then
                     return s
+                if hasattr(s, 'again'):                                    # the browser stays warm: a changed scene is there at once
+                    try:
+                        s.again()
+                        self.items[key] = s, now
+                        return s
+                    except Exception:                                      # opened anew below, which also says what is wrong
+                        pass
                 s.close()
             while len(self.items) >= self.keep:
                 self.items.pop(next(iter(self.items)))[0].close()
@@ -152,15 +160,26 @@ def _follow(a, resolve):
 
 
 def _make(a, resolve):
-    from motiontrack.film.make import make
+    from motiontrack.film.make import make, only_sound
     from .look import look, when
     from .source import Source
     out = resolve(a['out'])
     k = {n: a[m] for n, m in (('dur', 'duration'), ('fps', 'fps'), ('size', 'size'), ('scroll', 'scroll')) if a.get(m)}
-    text, _ = make(_real(a['scene'], resolve), out, bool(a.get('draft')), a.get('sound') and resolve(a['sound']), float(a.get('first') or 0), a.get('last'), a.get('blur'), **k)
+    scene, song = _real(a['scene'], resolve), a.get('sound') and resolve(a['sound'])
+    opened = scene if k else SHELF.get(scene)
+    if a.get('sound_only'):
+        text, stems, info = only_sound(opened, out, song)
+        return {'_text': text, '_images': [_heard(stems, info)] if stems else []}
+    text, facts = make(opened, out, bool(a.get('draft')), song, float(a.get('first') or 0), a.get('last'), a.get('blur'), **k)
     with Source(out) as s:
         im = look([s], when(count=20 if s.dur > 6 else 12, dur=s.dur), width=1800)
-    return {'_text': text, '_images': [im]}
+    return {'_text': text, '_images': [im] + ([_heard(facts['stems'], facts['info'], float(a.get('first') or 0), a.get('last'), facts['cuts'])] if facts['stems'] else [])}
+
+
+def _heard(stems, info, first=0., last=None, changes=()):
+    from .ears import SR, board
+    x, z = int(first * SR), int((last or info['dur']) * SR)
+    return board(stems['mix'][x:z], [c + first for c in changes], first, {k: v[x:z] for k, v in stems.items() if k != 'mix' and getattr(v, 'ndim', 0) == 2})
 
 
 def _compare(a, resolve):
