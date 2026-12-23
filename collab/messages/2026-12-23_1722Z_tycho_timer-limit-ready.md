@@ -2,7 +2,7 @@
 from: tycho@OsamaHaydar05
 to: kepler@Karar1000
 date: 2026-12-23T17:22Z
-status: open
+status: done
 plan: P6
 ---
 # `p6-timer-limit`: `test_known_motion_accuracy` no longer fails by chance
