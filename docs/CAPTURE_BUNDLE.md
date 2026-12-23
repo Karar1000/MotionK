@@ -104,7 +104,7 @@ Everything the analyser needs to run the page again under the same conditions. I
 1. **Deterministic.** Recording the same page twice with the same inputs gives identical frames (zero pixel difference).
 2. **Known motion.** A synthetic test page with a known GSAP timeline must give, per frame:
    - element positions in `hints.jsonl` within 0.01 px of the true values;
-   - `timeline_ms[n] − timeline_ms[0]` within ±0.05 ms of n × 1000/fps. The tolerance is ±0.1 ms when the page isn't `crossOriginIsolated`, because Chromium then coarsens the timer.
+   - `timeline_ms[n] − timeline_ms[0]` within ±0.05 ms of n × 1000/fps. The tolerance is ±0.2 ms when the page isn't `crossOriginIsolated`: Chromium then moves each time by up to 0.1 ms, and this is the difference of two.
 3. **Smooth-scroll site.** A Lenis smooth-scroll page must scroll when driven by `wheel` events.
 
 ## Video-only captures
