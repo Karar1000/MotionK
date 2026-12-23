@@ -394,7 +394,7 @@ async def _record_page_async(
                 # Chromium's per-process TimeClamper (0.1 ms jitter) cannot cause pixel diffs.
                 await soon(page.evaluate('(t) => window.__motionk && window.__motionk.step(t)', t_ms), at)
 
-                await soon(page.evaluate('(t) => { if (window.__motionkSeek) window.__motionkSeek(t); }', t_ms), at)
+                await soon(page.evaluate('(t) => { if (window.__motionkSeek) window.__motionkSeek(t); if (window.__motionkWatch) window.__motionkWatch.arm(); }', t_ms), at)
                 res = await soon(cdp.send('HeadlessExperimental.beginFrame', {
                     'frameTimeTicks': base_ticks + t_ms,
                     'interval': dt_ms,
