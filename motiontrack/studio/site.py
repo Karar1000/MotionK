@@ -131,7 +131,7 @@ def make_take(folder, r, size, asked):
                 wrong=r.get('wrong'), scroll=M['scroll'], asked_scroll=asked, travelled=round(travelled(M)), moves=mv, groups=groups(mv, M['names'], M['dt']),
                 names={i: name(M['names'], i) for i in ids}, boxes=boxes, clean=sum(m['ease'] is not None for m in mv),
                 canvas=[dict(id=c['id'], points=c['points'], note=c.get('note'), off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
-                uncopied=[why for _, why in r.get('uncopied', [])],
+                uncopied=[f'{why} (it fills up to {part}% of the picture)' for _, part, why in r['missing']] if 'missing' in r else [why for _, why in r.get('uncopied', [])],
                 astray=[dict(name=name(M['names'], i), px=px, frame=f) for i, px, f in r['astray'][:6]])
 
 
@@ -167,6 +167,7 @@ def wrong(take):
 def verdict(take):
     """What the agent gets back: small, and it says what deserves a second look."""
     look, ok, bad = [], scored(take), wrong(take)
+    look += [f'a canvas is missing in our copy: {why}' for why in take.get('uncopied', [])]
     if not ok:
         look.append('almost nothing could be compared, so there is no score: judge it by eye')
     if ok and take['off_worst'] > 1:
@@ -180,7 +181,6 @@ def verdict(take):
         look.append(f"{100 - take['checked']:.0f}% of the picture is video or canvas and was not compared")
     look += [f"a canvas is up to {c['off_worst']}% off: look at it" for c in take.get('canvas', []) if (c['off_worst'] or 0) > 5]
     look += [f"a canvas: {c['note']}" for c in take.get('canvas', []) if c.get('note')]
-    look += [f'a canvas could not be copied: {why}' for why in take.get('uncopied', [])]
     return dict(take=take.get('take'), kind='web', moving=len(take['names']), groups=len(take['groups']),
                 off_percent=take['off_median'] if ok else None, worst_percent=take['off_worst'] if ok else None, worst_frame=take['worst_frame'] if ok else None,
                 **(dict(wrong_percent=bad[0], wrong_frame=bad[1], wrong_frames=bad[2]) if ok and bad else {}),

@@ -8,6 +8,7 @@
   const SVG = ['d', 'cx', 'cy', 'r', 'x', 'y', 'rx', 'ry', 'stroke-dashoffset', 'stroke-dasharray', 'fill', 'stroke'];
   const INHERITED = new Set(['color', 'visibility', 'fill', 'stroke', 'pointer-events']);
   const ids = new WeakMap(), els = [], last = [], spot = [], inline = [], pseudo = [];
+  const MOST = 20000;                               // characters of one text that are followed: pictures made of letters are long
   let frame = -1, now = null;                       // now: what this frame's picture shows, once it is known
 
   // In a transform a percentage is a share of the element's transform-box, but Chrome reports it as a share of the border
@@ -26,8 +27,20 @@
     } catch (_) { return v; }
   }
 
+  // every element, with those in a shadow DOM right after the one it belongs to
+  const shadow = el => window.__motionk ? window.__motionk.shadow(el) : el.shadowRoot;
+  function everyone(top) {
+    const out = [], visit = list => { for (const el of list) { out.push(el); const r = shadow(el); if (r) visit(r.querySelectorAll('*')); } };
+    visit(top.nodeType === 1 ? [top, ...top.querySelectorAll('*')] : top.querySelectorAll('*'));
+    return out;
+  }
+  const above = el => el.parentElement || (el.parentNode && el.parentNode.host) || null;
+
+  // what a field shows is not in the page's HTML
+  const field = el => el.tagName === 'INPUT' ? /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : /^(password|file|hidden)$/.test(el.type) ? null : el.value : /^(TEXTAREA|SELECT)$/.test(el.tagName) ? el.value : null;
+
   function values(el, id) {
-    const st = getComputedStyle(el), up = el.parentElement && getComputedStyle(el.parentElement), out = {};
+    const up0 = el.assignedSlot || above(el), st = getComputedStyle(el), up = up0 && getComputedStyle(up0), out = {}, root = shadow(el);
     const more = inline[id] || (inline[id] = new Set());
     if (el.style) for (const p of el.style) if (!p.startsWith('transition') && !p.startsWith('animation') && !/^(background-(image|size|repeat|attachment|origin|clip|position-[xy]))$/.test(p)) more.add(p);
     const read = p => {
@@ -40,32 +53,37 @@
     PROPS.forEach(read);
     if (el instanceof SVGElement) SVG.forEach(read);
     more.forEach(p => { if (!(p in out)) read(p); });
+    if ((el.scrollLeft || el.scrollTop) && el !== document.documentElement && el !== document.body) out['#scroll'] = el.scrollLeft + ' ' + el.scrollTop;      // a box with its own scroll: tickers, carousels
     if (pseudo[id]) for (const k of pseudo[id]) { const [w, p] = k.split('|'); out[k] = getComputedStyle(el, w).getPropertyValue(p); }
-    if (!el.firstElementChild && el.textContent.length < 200) out['#text'] = el.textContent;
+    const v = field(el); if (v !== null && v.length < MOST) out['#value'] = v;
+    if (!el.firstElementChild && el.textContent.length < MOST) out['#text'] = el.textContent;
+    if (root && !root.firstElementChild && root.textContent.length < MOST) out['#shadow'] = root.textContent;       // words with no element of their own
     return out;
   }
 
   // What a page does right after a picture (React answers a scroll in a task of its own) is only seen in the next one. So
   // the page is read inside the frame, after the page's own frame callbacks, and again if something still changes it before the picture.
   const raf = window.requestAnimationFrame.bind(window);
-  const late = () => { if (now) scan(); };
+  const show = () => { if (window.__motionkWorkers) window.__motionkWorkers.show(); };
+  const late = () => { if (now) { show(); scan(); } };
   window.requestAnimationFrame = function requestAnimationFrame(f) { return raf(t => { try { f(t); } finally { late(); } }); };
   if (window.ResizeObserver) window.ResizeObserver = class ResizeObserver extends window.ResizeObserver {
     constructor(f) { super(typeof f === 'function' ? function (...a) { try { f.apply(this, a); } finally { late(); } } : f); }
   };
-  function arm() { now = null; raf(() => { now = { ch: new Map() }; frame++; scan(); }); }
+  function arm() { now = null; raf(() => { now = { ch: new Map() }; frame++; show(); scan(); }); }
   function read() {
     if (!now) { now = { ch: new Map() }; frame++; scan(); }
-    const gl = window.__motionkGL; if (gl) gl.frame();
-    const { scroll, live, box } = now, ch = [...now.ch.values()];
+    const gl = window.__motionkGL, W = window.__motionkWorkers; if (gl) gl.frame();
+    const { scroll, live, box } = now, out = { scroll, ch: [...now.ch.values()], live, box };
     now = null;
-    return { scroll, ch, live, box };
+    if (W) W.after();
+    return out;
   }
 
   function scan() {
     const gl = window.__motionkGL;
     // whatever the browser itself is animating (CSS transitions and animations, Web Animations) is watched too
-    for (const a of document.getAnimations()) {
+    for (const a of window.__motionk ? window.__motionk.animations() : document.getAnimations()) {
       const e = a.effect, el = e && e.target;
       if (!el) continue;
       const id = ids.get(el); if (id === undefined) continue;
@@ -76,7 +94,7 @@
       else try { for (const k of e.getKeyframes()) for (const p in k) if (!['offset', 'computedOffset', 'easing', 'composite'].includes(p)) more.add(p.replace(/[A-Z]/g, c => '-' + c.toLowerCase())); } catch (_) {}
     }
     const ch = { push: c => { const k = c[0] + ' ' + c[1], was = now.ch.get(k); if (!was) now.ch.set(k, c); else if (was[3] === c[2]) now.ch.delete(k); else was[2] = c[2]; } };
-    const box = {}, seen = new Set(), all = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
+    const box = {}, seen = new Set(), all = everyone(document.documentElement);
     for (const el of all) {
       if (SKIP.has(el.tagName) || el.closest('head')) continue;
       let id = ids.get(el);
@@ -85,8 +103,9 @@
         if (frame) ch.push([id, '#here', '1', '0']);
       } else if (spot[id] && spot[id].gone) ch.push([id, '#here', '1', '0']);
       seen.add(id);
-      spot[id] = { up: el.parentElement, next: el.nextElementSibling, gone: false };
+      spot[id] = { up: above(el), into: el.parentNode, next: el.nextElementSibling, gone: false };
       const v = values(el, id), w = last[id];
+      if (w && '#scroll' in v !== '#scroll' in w) (w['#scroll'] ? v : w)['#scroll'] = '0 0';
       if (w) for (const p in v) if (v[p] !== w[p]) ch.push([id, p, v[p], w[p] === undefined ? v[p] : w[p]]);
       last[id] = v;
       const r = el.getBoundingClientRect();
@@ -94,8 +113,9 @@
     }
     for (let id = 0; id < els.length; id++) if (!seen.has(id) && !spot[id].gone) { spot[id].gone = true; ch.push([id, '#here', '0', '1']); }
     const live = [];
-    for (const el of document.querySelectorAll('video,canvas,iframe')) {
-      if (gl && el.tagName === 'CANVAS' && gl.has(el)) continue;
+    for (const el of all) {
+      if (!/^(VIDEO|CANVAS|IFRAME)$/.test(el.tagName)) continue;
+      if (gl && el.tagName === 'CANVAS' && (gl.has(el) || (window.__motionkWorkers && window.__motionkWorkers.can(el)))) continue;
       const r = el.getBoundingClientRect();
       if (r.width > 1 && r.height > 1 && r.bottom > 0 && r.top < innerHeight) live.push([r.left, r.top, r.right, r.bottom].map(Math.round));
     }
@@ -105,7 +125,7 @@
   // HTML that scripts built can be impossible to write down: a <div> inside a <p> splits the <p> when it is read
   // again. Where that happens the children travel as data, and the player builds them.
   function mend(root) {
-    const pack = n => n.nodeType === 3 ? n.data : n.nodeType !== 1 ? '' :
+    const pack = n => n.nodeType === 3 ? n.data : n.nodeType !== 1 ? '' : n.hasAttribute('shadowrootmode') ? ['#shadow', [], [...n.content.childNodes].map(pack)] :
       [n.namespaceURI === 'http://www.w3.org/1999/xhtml' ? n.tagName.toLowerCase() : [n.namespaceURI, n.tagName], [...n.attributes].map(a => [a.name, a.value]), [...n.childNodes].map(pack)];
     const ok = n => { const t = document.createElement('template'); t.innerHTML = n.outerHTML; return t.content.childNodes.length === 1 && t.content.firstChild.outerHTML === n.outerHTML; };
     const visit = n => {
@@ -124,37 +144,64 @@
     });
   }
 
-  function still() {
+  async function still() {
+    const W = window.__motionkWorkers; if (W) W.name(ids);
+    const G = window.__motionkGL ? window.__motionkGL.all(ids) : null;
+    if (G && W) await W.add(G, ids);
     // put back what the page removed (loaders, splash screens), so the copy has everything that was ever on screen
     els.forEach((el, id) => {
       const s = spot[id];
       if (el.isConnected || !s.up || !s.up.isConnected) return;
-      s.up.insertBefore(el, s.next && s.next.parentElement === s.up ? s.next : null);
+      s.into.insertBefore(el, s.next && s.next.parentNode === s.into ? s.next : null);
     });
-    const live = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
-    const copy = document.documentElement.cloneNode(true), same = [copy, ...copy.querySelectorAll('*')], extra = [];
+    // a clone leaves out what is in a shadow DOM: each one is cloned on its own, and put in place as a <template> at the end
+    const live = [], same = [], extra = [], sealed = [], copy = document.documentElement.cloneNode(true);
+    const pair = (a, b) => a.forEach((el, k) => {
+      live.push(el); same.push(b[k]);
+      const r = shadow(el); if (!r) return;
+      const part = document.createDocumentFragment(); part.append(...[...r.childNodes].map(n => n.cloneNode(true)));
+      const id = ids.get(el); if (id !== undefined && last[id] && '#shadow' in last[id] && !r.firstElementChild) part.textContent = last[id]['#shadow'];
+      sealed.push([b[k], part, r]);
+      pair([...r.querySelectorAll('*')], [...part.querySelectorAll('*')]);
+    });
+    pair([document.documentElement, ...document.documentElement.querySelectorAll('*')], [copy, ...copy.querySelectorAll('*')]);
     live.forEach((el, k) => {
       const c = same[k], id = ids.get(el);
       if (id !== undefined) c.setAttribute('data-mk', id);
       else if (!SKIP.has(el.tagName) && !el.closest('head')) { extra.push(c); return; }               // made after the last picture: nobody saw it
       if (id !== undefined && last[id] && !el.firstElementChild && '#text' in last[id] && el.textContent !== last[id]['#text']) c.textContent = last[id]['#text'];
       for (const a of [...c.attributes]) if (/^on/i.test(a.name)) c.removeAttribute(a.name);
+      const v = field(el);
+      if (v !== null) {
+        if (el.tagName === 'SELECT') [...c.options].forEach((o, i) => o.toggleAttribute('selected', el.options[i].selected));
+        else if (el.tagName === 'TEXTAREA') c.textContent = v;
+        else if (/^(checkbox|radio)$/.test(el.type)) c.toggleAttribute('checked', el.checked);
+        else c.setAttribute('value', v);
+      }
       if (el.tagName === 'IMG') { if (el.currentSrc) c.setAttribute('src', el.currentSrc); ['srcset', 'sizes', 'loading'].forEach(a => c.removeAttribute(a)); }
       if (el.tagName === 'STYLE' && el.sheet) { try { c.textContent = [...el.sheet.cssRules].map(r => r.cssText).join('\n'); } catch (_) {} }
       if (el.tagName === 'VIDEO') { c.removeAttribute('autoplay'); c.setAttribute('preload', 'auto'); }
-      if (el.tagName === 'CANVAS' && !(window.__motionkGL && window.__motionkGL.has(el))) try { const i = document.createElement('img'); for (const a of c.attributes) i.setAttribute(a.name, a.value); i.src = el.toDataURL(); c.replaceWith(i); } catch (_) {}
+      if (el.tagName === 'CANVAS' && !(window.__motionkGL && window.__motionkGL.has(el)) && !(W && W.can(el))) try { const i = document.createElement('img'); for (const a of c.attributes) i.setAttribute(a.name, a.value); i.src = el.toDataURL(); c.replaceWith(i); } catch (_) {}
     });
     extra.forEach(c => c.remove());
-    copy.querySelectorAll('script,noscript,base,iframe,link[as=script],link[rel=modulepreload],meta[http-equiv]').forEach(e => e.remove());
-    copy.querySelectorAll('source').forEach(e => { if (e.parentElement && e.parentElement.tagName === 'PICTURE') e.remove(); });
-    const adopted = (document.adoptedStyleSheets || []).map(s => [...s.cssRules].map(r => r.cssText).join('\n')).join('\n');
+    for (const part of [copy, ...sealed.map(s => s[1])]) {
+      part.querySelectorAll('script,noscript,base,iframe,link[as=script],link[rel=modulepreload],meta[http-equiv]').forEach(e => e.remove());
+      part.querySelectorAll('source').forEach(e => { if (e.parentElement && e.parentElement.tagName === 'PICTURE') e.remove(); });
+    }
+    const adopted = r => (r.adoptedStyleSheets || []).map(s => [...s.cssRules].map(r => r.cssText).join('\n')).join('\n'), STILL = '\n*,*::before,*::after{animation:none!important;transition:none!important}';
+    for (const [host, part, r] of sealed.reverse()) {             // the innermost first
+      mend(part);
+      const words = !r.firstElementChild, css = adopted(r) + (words ? '' : STILL), t = document.createElement('template');
+      if (css.trim()) part.append(Object.assign(document.createElement('style'), { textContent: css }));
+      t.setAttribute('shadowrootmode', 'open'); t.content.append(part); host.prepend(t);
+    }
     const body = copy.querySelector('body'); if (body) mend(body);
     const head = copy.querySelector('head') || copy.insertBefore(document.createElement('head'), copy.firstChild);
     const base = document.createElement('base'); base.href = location.href; head.insertBefore(base, head.firstChild);
     const st = document.createElement('style');
-    st.textContent = adopted + '\n*,*::before,*::after{animation:none!important;transition:none!important}html{scroll-behavior:auto!important}';
+    st.textContent = adopted(document) + STILL + 'html{scroll-behavior:auto!important}';
     head.appendChild(st);
-    return { html: copy.outerHTML, gl: window.__motionkGL ? window.__motionkGL.all(ids) : null, last, mk: els.map(e => e.dataset && e.dataset.mk !== undefined ? +e.dataset.mk : null), names: names(), size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+    return { html: copy.outerHTML, gl: G && await window.__motionkGL.pack(G), last, mk: els.map(e => e.dataset && e.dataset.mk !== undefined ? +e.dataset.mk : null), names: names(), size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
   }
   // where an element is right now, and the nearest spot around it where nothing reacts to the mouse
   function at(id, fx = .5, fy = .5) { const r = els[id].getBoundingClientRect(); return [r.left + r.width * fx, r.top + r.height * fy]; }

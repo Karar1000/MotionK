@@ -25,10 +25,16 @@
     if (typeof n === 'string') return document.createTextNode(n);
     const e = Array.isArray(n[0]) ? document.createElementNS(...n[0]) : document.createElement(n[0]);
     n[1].forEach(([k, v]) => { try { e.setAttribute(k, v); } catch (_) {} });
-    e.append(...n[2].map(make)); return e;
+    fill(e, n[2]); return e;
   };
-  document.querySelectorAll('[data-kids]').forEach(e => { e.append(...JSON.parse(e.dataset.kids).map(make)); e.removeAttribute('data-kids'); });
-  const el = {}; document.querySelectorAll('[data-mk]').forEach(e => el[e.dataset.mk] = e);
+  const fill = (e, kids) => kids.forEach(n => n[0] === '#shadow' && Array.isArray(n) ? e.attachShadow({ mode: 'open' }).append(...n[2].map(make)) : e.append(make(n)));
+  // the page and every shadow DOM in it
+  const el = {}, parts = [], visit = r => {
+    parts.push(r);
+    r.querySelectorAll('[data-kids]').forEach(e => { fill(e, JSON.parse(e.dataset.kids)); e.removeAttribute('data-kids'); });
+    r.querySelectorAll('*').forEach(e => { if (e.dataset && e.dataset.mk !== undefined) el[e.dataset.mk] = e; if (e.shadowRoot) visit(e.shadowRoot); });
+  };
+  visit(document);
   // A shape inside an <svg> that was out of sight stays unpainted in Chrome when a script moves it into view (in the page
   // itself a CSS transition moved it, and then it is painted). Asking for another edge quality paints it again; these two look the same.
   const placed = {}, repaint = (e, id, v) => {
@@ -39,6 +45,12 @@
   const put = (id, p, v) => {
     const e = el[id]; if (!e) return;
     if (p[0] === ':') { e.style.setProperty(name(p), v); return; }
+    if (p === '#scroll') {
+      const [x, y] = v.split(' ').map(Number); e.style.scrollBehavior = 'auto'; e.style.scrollSnapType = 'none';
+      if (e.scrollLeft !== x) e.scrollLeft = x; if (e.scrollTop !== y) e.scrollTop = y; return;
+    }
+    if (p === '#value') { if (/^(checkbox|radio)$/.test(e.type)) e.checked = v === 'true'; else if (e.value !== v) e.value = v; return; }
+    if (p === '#shadow') { const r = e.shadowRoot, t = r && [...r.childNodes].find(n => n.nodeType === 3); if (t) t.data = v; else if (r) r.prepend(v); return; }
     if (p === '#text') { if (e.textContent !== v) e.textContent = v; } else e.style.setProperty(p, v, 'important');
     if (e.ownerSVGElement && /^(transform|translate|rotate|scale)$/.test(p)) repaint(e, id, v);
   };
@@ -46,6 +58,7 @@
   const name = p => '--mk' + p.replace(/[:|]+/g, '-'), sheet = document.createElement('style');
   sheet.textContent = M.ch.filter(c => c.p[0] === ':').map(c => `[data-mk="${c.id}"]${c.p.split('|')[0]}{${c.p.split('|')[1]}:var(${name(c.p)})!important}`).join('\n');
   document.head.append(sheet);
+  if (sheet.textContent) for (const r of parts) if (r !== document) r.append(sheet.cloneNode(true));
   M.pins.forEach(p => put(...p));
   const own = {};                                    // how an element is laid out when it is there: hiding it must not forget that
   M.ch.forEach(c => { const s = c.p === '#here' && el[c.id] && el[c.id].style; if (s) own[c.id] = [s.getPropertyValue('display'), s.getPropertyPriority('display')]; });
@@ -53,11 +66,18 @@
   // A canvas gets the commands the page gave it, frame by frame, with the numbers that moved read from curves.
   const data = [], bytes = i => data[i] || (data[i] = (([type, s]) => {
     const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); return type === 'ArrayBuffer' ? b.buffer : new window[type](b.buffer); })(M.gl.blobs[i]));
+  // What was zipped to keep this file small is unzipped before anything is drawn.
+  const zipped = M.gl ? M.gl.blobs.flatMap((b, i) => b[2] ? [i] : []) : [];
+  let packed = zipped.length > 0;
+  const unzip = Promise.all(zipped.map(async i => {
+    const [type, s] = M.gl.blobs[i], b = await new Response(new Blob([Uint8Array.from(atob(s), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    data[i] = type === 'ArrayBuffer' ? b : new window[type](b);
+  })).then(() => { packed = false; });
   const pics = M.gl ? (M.gl.urls || []).map((u, i) => Object.assign(new Image(), (M.gl.tex || []).includes(i) && u[0] === 'h' ? { crossOrigin: 'anonymous' } : {}, { src: u })) : [], cut = {};
   // Pictures the page made with createImageBitmap are made again, the same way. Until one is there an empty picture stands in.
   const bms = M.gl ? (M.gl.bitmaps || []).map(() => new Image()) : [], making = bms.map(async (_, i) => {
     const [s, cut, how] = M.gl.bitmaps[i];
-    try { if ('u' in s) await pics[s.u].decode(); bms[i] = await createImageBitmap('u' in s ? pics[s.u] : new Blob([bytes(s.b)], { type: s.type }), ...(cut || []), how); } catch (_) {}
+    try { if ('u' in s) await pics[s.u].decode(); else await unzip; bms[i] = await createImageBitmap('u' in s ? pics[s.u] : new Blob([bytes(s.b)], { type: s.type }), ...(cut || []), how); } catch (_) {}
   });
   const picture = ([b, w, h]) => {            // pixels that were copied, as something that can be drawn
     if (cut[b]) return cut[b];
@@ -130,7 +150,7 @@
   let asked = 0;
   function seek(t) {
     asked = t;
-    for (const s of stages) s(t);
+    if (!packed) for (const s of stages) s(t);
     for (const c of rest) put(c.id, c.p, at(c, t));
     for (const c of here) if (at(c, t) === '0') put(c.id, 'display', 'none'); else if (!rest.some(r => r.id === c.id && r.p === 'display')) { const e = el[c.id]; e && e.style.setProperty('display', ...own[c.id]); }
     const k = Math.min(M.scroll.length - 1, Math.max(0, t / M.dt)), i = Math.floor(k), j = Math.min(M.scroll.length - 1, i + 1), f = k - i;
@@ -140,8 +160,8 @@
   window.__motionkSeek = seek; seek(0);
   const fonts = stages.length ? M.gl.canvases.flatMap(g => g.fonts || []) : [];
   // what comes over the network may never arrive; what is in this file does, however long it takes
-  const inside = making.filter((_, i) => 'b' in M.gl.bitmaps[i][0]);
-  if (pics.length || fonts.length || bms.length) window.__motionkReady = Promise.all([...inside, Promise.race([window.__motionk && window.__motionk.wait ? window.__motionk.wait(6000) : new Promise(r => setTimeout(r, 6000)), Promise.all(
+  const inside = [unzip, ...making.filter((_, i) => 'b' in M.gl.bitmaps[i][0])];
+  if (packed || pics.length || fonts.length || bms.length) window.__motionkReady = Promise.all([...inside, Promise.race([window.__motionk && window.__motionk.wait ? window.__motionk.wait(6000) : new Promise(r => setTimeout(r, 6000)), Promise.all(
     [...making, ...pics.map(p => p.decode().catch(() => {})), ...fonts.map(f => document.fonts.load(f).catch(() => {}))])])]).then(() => { stages.forEach(s => s.again()); seek(asked); });
   if (!window.__motionk && !M.hold) { let t0; const go = t => { t0 ??= t; seek(Math.min(t - t0, M.dt * (M.scroll.length - 1))); if (t - t0 < M.dt * M.scroll.length) requestAnimationFrame(go); }; Promise.resolve(window.__motionkReady).then(() => requestAnimationFrame(go)); }
 })(/*MOTION*/);

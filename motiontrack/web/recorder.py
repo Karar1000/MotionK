@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -46,6 +47,16 @@ _CHROMIUM_ARGS = [
     '--font-render-hinting=none',
     '--disable-background-timer-throttling',
 ]
+
+# Canvases are normally drawn without the graphics card: slower, but the same on every computer. Some sites refuse to run like
+# that, and heavy scenes are faster with it. Tried on Windows only.
+_GPU_ARGS = ['--use-angle=' + {'win32': 'd3d11', 'darwin': 'metal'}.get(sys.platform, 'default'), '--ignore-gpu-blocklist', '--enable-gpu']
+
+
+def use_gpu(gpu=None):
+    """Asked for in the call, or for everything with MOTIONK_GPU=1."""
+    return os.environ.get('MOTIONK_GPU') == '1' if gpu is None else bool(gpu)
+
 
 # While a page scrolls, Chromium holds a frame back until a third of it has passed, in case another scroll event comes late.
 # Our frames lie some 60 years ahead of its real clock (see above), so it waits that long: the picture never comes.
@@ -276,6 +287,7 @@ async def _record_page_async(
     watch=False,
     pictures=True,
     change=None,
+    gpu=None,
 ):
     out_dir = os.path.abspath(out_dir)
     frames_dir = os.path.join(out_dir, 'frames')
@@ -313,9 +325,15 @@ async def _record_page_async(
             ov_spec = {'kind': override['kind'], 'path': os.path.abspath(override['path'])}
 
     dt_ms = 1000.0 / float(fps)
+    ahead = ''
+    if watch and not ov_spec:                        # what goes in front of every worker's script (worker.js)
+        read = lambda name: Path(HERE, name).read_text(encoding='utf-8')
+        follow, ahead = read('worker.js').split('/*AHEAD*/')
+        for name, text in (('INIT', json.dumps({'fixedDateMs': fixed_date_ms, 'seed': int(random_seed)})), ('CLOCK', clock_js), ('GLWATCH', read('glwatch.js'))):
+            ahead = ahead.replace(f'/*{name}*/', text)
 
     async with async_playwright() as p:
-        browser = await _launch(p, _CHROMIUM_ARGS + ([f'--force-device-scale-factor={dpr:g}'] if dpr != 1 else []))
+        browser = await _launch(p, _CHROMIUM_ARGS + (_GPU_ARGS if use_gpu(gpu) else []) + ([f'--force-device-scale-factor={dpr:g}'] if dpr != 1 else []))
         ctx_kwargs = {
             'viewport': {'width': css_w, 'height': css_h},
             'device_scale_factor': dpr,
@@ -340,7 +358,13 @@ async def _record_page_async(
         cdp = await ctx.new_cdp_session(page)
         if watch:
             if not ov_spec:                          # our own copy has nothing to write down
+                await ctx.add_init_script(f'window.__motionkAhead = {json.dumps(ahead)};\n{follow}')
                 await ctx.add_init_script(path=os.path.join(HERE, 'glwatch.js'))
+
+                async def started(r):                # a worker's own script, asked for under a marked address
+                    got = await r.fetch(url=re.sub(r'[?&]__motionk_worker(?=#|$)', '', r.request.url))
+                    await r.fulfill(response=got, body=ahead + '\n' + await got.text() if got.ok else None)
+                await page.route(re.compile(r'[?&]__motionk_worker(#|$)'), started)
             await ctx.add_init_script(path=os.path.join(HERE, 'watch.js'))
 
         if ov_spec and ov_spec['kind'] == 'html':
@@ -359,11 +383,12 @@ async def _record_page_async(
                 await page.route(lambda u: u.split('#')[0] == asked, serve)
             ours = bool(ov_spec and ov_spec['kind'] == 'document')
             try:
-                await page.goto(url, wait_until='domcontentloaded' if ours else 'load', timeout=20000)
+                await page.goto(url, wait_until='domcontentloaded' if ours else 'load', timeout=90000 if ours else 20000)       # ours has all its data inside
                 if ours:                             # pictures, but not a video that was never recorded to its end
-                    await page.evaluate('''() => Promise.race([window.__motionk.wait(6000), Promise.all(
-                        [...document.images].map(i => i.complete || new Promise(r => { i.onload = i.onerror = r; })).concat(
-                        [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))]).then(() => window.__motionkReady)''')
+                    await page.evaluate('''() => Promise.race([window.__motionk.wait(6000), Promise.all((all =>
+                        all('img').map(i => i.complete || new Promise(r => { i.onload = i.onerror = r; })).concat(
+                        all('link[rel=stylesheet]').map(l => l.sheet || new Promise(r => { l.onload = l.onerror = r; }))))(
+                        function all(q, r = document) { return [...r.querySelectorAll(q)].concat(...[...r.querySelectorAll('*')].map(e => window.__motionk.shadow(e)).filter(Boolean).map(s => all(q, s))); }))]).then(() => window.__motionkReady)''')
             except PlaywrightTimeout:                # one stuck request (often a video) must not sink the run
                 await page.wait_for_selector('body', timeout=5000, state='attached')
             if ours and not served:                  # or the original would be compared with itself
@@ -551,6 +576,7 @@ async def _record_page_async(
         'init_script': init_script_name,
         'random_seed': int(random_seed),
         'fixed_date': fixed_date,
+        'gpu': use_gpu(gpu),
         'network': har_name,
         'inputs': 'inputs.jsonl',
         'override': ov_spec,
@@ -623,6 +649,7 @@ def replay_bundle(bundle_dir, out_dir, override=None, collect_hints=True, frame_
         record_har=False,
         har_replay_path=har_path,
         override=ov,
+        gpu=kwargs.pop('gpu', replay.get('gpu', False)),              # a comparison means nothing between two ways of drawing
         **kwargs,
     )
 

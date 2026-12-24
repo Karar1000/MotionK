@@ -51,6 +51,14 @@
   FixedDate.now = function () { return Math.floor(baseDateMs + nowMs); };
   window.Date = FixedDate;
 
+  // Parts of a page can be sealed off in a shadow DOM (custom elements, embedded apps). The page does not list what is in
+  // them, not even their animations, and a closed one is only handed to whoever makes it. So we remember each one.
+  const sealed = new WeakMap(), roots = [], attach = window.Element && Element.prototype.attachShadow;
+  const keep = (el, r) => { if (r && !sealed.has(el)) { sealed.set(el, r); roots.push(r); } return r; };
+  const shadow = el => sealed.get(el) || (el.shadowRoot && keep(el, el.shadowRoot)) || null;
+  if (attach) Element.prototype.attachShadow = function attachShadow(o) { return keep(this, attach.call(this, o)); };
+  const animations = () => document.getAnimations().concat(...roots.map(r => r.host.isConnected ? r.getAnimations() : []));
+
   // The browser's own animations are held still and moved by the frame clock. What the page itself asked for (play,
   // pause, reverse, another speed) is remembered, so that an animation waiting for its cue keeps waiting.
   const A = window.Animation && Animation.prototype, asked = new WeakMap(), held = new WeakMap(), hold = A && A.pause;
@@ -59,7 +67,7 @@
     A[name] = function () { asked.set(this, on); const h = held.get(this); if (h) h.on = null; return orig.call(this); };
   }
   function step(ms) {
-    for (const a of document.getAnimations()) {
+    for (const a of animations()) {
       let h = held.get(a);
       const on = asked.has(a) ? asked.get(a) : h ? h.on !== false : a.playState !== 'paused';
       if (!h || h.on === null) {                 // new, or the page just started or stopped it: its time counts from this frame
@@ -94,7 +102,7 @@
   const turn = () => new Promise(f => { turns.push(f); line.port2.postMessage(0); });       // lets everything that waits run first
   let started = false, next = 1e6, depth = 0;
   let mine = true;                                     // a frame from another site is out of our reach: it keeps its own timers
-  try { mine = window === window.top || !!window.parent.__motionk; } catch (_) { mine = false; }
+  try { mine = !window.top || window === window.top || !!window.parent.__motionk; } catch (_) { mine = false; }
 
   function fire(id) {
     const t = timers.get(id); if (!t) return;
@@ -156,7 +164,10 @@
     setTime,
     wait: ms => new Promise(r => real(r, ms)),           // real time, for our own use
     getTime() { return nowMs; },
+    join(ms, on) { nowMs = ms; started = on; },          // a worker that comes in later (worker.js)
     step,
+    shadow,
+    animations,
     origPerfNow,
   };
 })();

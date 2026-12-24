@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from urllib.parse import urljoin
 
+import numpy as np
+
 from . import drawmotion
 
 FLOAT = re.compile(r'uniform(\d|Matrix\d(x\d)?)fv?$|vertexAttrib\df|clearColor$|blendColor$')
@@ -57,12 +59,12 @@ def _keeps(c, frames):
     return 2 * any(op[0] == 'bindFramebuffer' and op[3][1] is not None or op[0].startswith('copyTex') for ops in frames[1:] for op in ops)
 
 
-async def _steady(page, ids, seconds):
+async def _steady(page, ids, seconds, gpu=None):
     from playwright.async_api import async_playwright
 
-    from .recorder import _CHROMIUM_ARGS
+    from .recorder import _CHROMIUM_ARGS, _GPU_ARGS, use_gpu
     async with async_playwright() as p:
-        b = await p.chromium.launch(headless=True, args=[a for a in _CHROMIUM_ARGS if 'begin-frame' not in a and 'deterministic' not in a])
+        b = await p.chromium.launch(headless=True, args=[a for a in _CHROMIUM_ARGS if 'begin-frame' not in a and 'deterministic' not in a] + (_GPU_ARGS if use_gpu(gpu) else []))
         try:
             tab, out = await b.new_page(), {}
             await tab.add_init_script('window.__motionk = {}; window.__motionkStages = null')      # the player waits for us
@@ -77,14 +79,14 @@ async def _steady(page, ids, seconds):
             await b.close()
 
 
-def settle(page, M, seconds=60):
+def settle(page, M, seconds=60, gpu=None):
     """Find the frames of a recording in which a scene with hidden pictures does not build on its last frame, so that the
     player may draw it at any moment. What is not proven in time stays as it is: held at the recorded frames."""
     ask = {c['id']: c for c in M.get('gl', {}).get('canvases', []) if c.get('keeps') == 2}
     if not ask:
         return
     try:
-        got = asyncio.run(_steady(page, list(ask), seconds))
+        got = asyncio.run(_steady(page, list(ask), seconds, gpu))
     except Exception:                                    # smoothness is not worth losing the copy
         return
     for i, free in got.items():
@@ -134,7 +136,7 @@ def fit_canvas(c, total, dt):
         for i in range(len(rest)):
             now = at.get(i, now)
             V.append(now)
-        if all(v == V[0] for v in V):
+        if all(v == V[0] for v in V) or not np.isfinite(V).all():      # a page may give a value that is no number, and see something for it: that is no curve
             continue
         what = next(h[1] for h in place[min(at)] if h and h[0] == k)
         same = (what, json.dumps(V))

@@ -137,7 +137,8 @@ def find_hover(bundle_a, bundle_b):
     return A, B, out
 
 
-LOOK = r"""ids => { const out = {}; for (const id of ids) { const e = document.querySelector(`[data-mk="${id}"]`); if (!e) continue; const s = getComputedStyle(e), b = getComputedStyle(e, '::before'), a = getComputedStyle(e, '::after');
+LOOK = r"""ids => { const out = {}, find = (id, r = document) => r.querySelector(`[data-mk="${id}"]`) || [...r.querySelectorAll('*')].reduce((a, e) => a || (e.shadowRoot && find(id, e.shadowRoot)), null);
+  for (const id of ids) { const e = find(id); if (!e) continue; const s = getComputedStyle(e), b = getComputedStyle(e, '::before'), a = getComputedStyle(e, '::after');
   out[id] = { w: e.offsetWidth || parseFloat(s.width) || 0, h: parseFloat(s.height) || e.offsetHeight || 0, words: (e.innerText || '').trim() ? (e.innerText || '').trim().split(/\s+/).length : 0, media: e.matches('img,video,picture,canvas'), svg: !!e.closest('svg'),
     clip: /hidden|clip/.test(getComputedStyle(e.parentElement || e).overflow), radius: s.borderTopLeftRadius, blend: s.mixBlendMode, before: parseFloat(b.width) || 0, blendBefore: b.mixBlendMode, copy: a.content.replace(/"/g, '') === (e.innerText || '').trim() || /attr/.test(a.content),
     twin: s.position === 'absolute' && !!e.textContent.trim() && !!e.parentElement && [...e.parentElement.childNodes].filter(n => n !== e).map(n => n.textContent).join('').trim() === e.textContent.trim() }; } return out; }"""
