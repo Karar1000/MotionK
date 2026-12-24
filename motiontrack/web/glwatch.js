@@ -2,12 +2,12 @@
 // page's scripts. Runs before them. What is kept: every command, by canvas, cut into recorded frames by read().
 (function () {
   if (window.__motionkGL) return;
-  const LIMIT = { ops: 600000, all: 1500000, bytes: 48e6, film: 40e6 }, logs = [], tex = new Set(), blobs = [], known = new Map(), urls = [], names = {}, ids = new WeakMap(), of = new WeakMap();
+  const LIMIT = { ops: 600000, all: 1500000, bytes: 160e6, film: 40e6 }, logs = [], tex = new Set(), blobs = [], known = new Map(), urls = [], names = {}, ids = new WeakMap(), of = new WeakMap();
   let ops = 0, bytes = 0, film = 0, n = 0;
   const id = o => { if (!ids.has(o)) ids.set(o, ++n); return ids.get(o); };
   const DRAW = /^(draw(Arrays|Elements|Range|Image)|clear$|clearRect$|fill(Rect|Text)?$|stroke(Rect|Text)?$|putImageData$)/;
   // every command goes in a log: `now` is the frame being recorded, `list` the canvas's whole story (for others that draw from it)
-  const put = (log, ...op) => { if (++ops > LIMIT.all || log.list.length > LIMIT.ops) throw new Error('more commands than we keep'); log.now.push(op); log.list.push(op); if (!op[2] && DRAW.test(op[0])) log.drew = true; };
+  const put = (log, ...op) => { if (++ops > LIMIT.all || log.list.length > LIMIT.ops) throw new Error('more commands than we keep'); log.now.push(op); log.list.push(op); if (!op[2] && DRAW.test(op[0])) log.drew = log.fresh = true; };
   const SKIP = /^(is[A-Z]|get(?!Extension$|UniformLocation$)|checkFramebufferStatus|readPixels|finish$|flush$|makeXRCompatible|hint$|validateProgram)/;
 
   function blob(view) {                         // the same data is kept once
@@ -17,8 +17,7 @@
     const type = ArrayBuffer.isView(view) ? view.constructor.name : 'ArrayBuffer', key = `${type}:${b.length}:${h1}:${h2}`;
     if (known.has(key)) return known.get(key);
     if ((bytes += b.length) > LIMIT.bytes) throw new Error('more data than we keep');
-    let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
-    blobs.push([type, btoa(s)]); known.set(key, blobs.length - 1);
+    blobs.push([type, b.slice()]); known.set(key, blobs.length - 1);
     return blobs.length - 1;
   }
 
@@ -124,7 +123,7 @@
               args = sub ? [...a.slice(0, 4), wide ? a[4] : w, wide ? a[5] : h, a[a.length - 3], a[a.length - 2], data] : [...a.slice(0, 3), wide ? a[3] : w, wide ? a[4] : h, 0, a[a.length - 3], a[a.length - 2], data];
               if (wide && (args[sub ? 4 : 3] !== w || args[sub ? 5 : 4] !== h)) throw new Error('part of a picture used as a texture');
               }
-            } else args = a.map(note);
+            } else args = /^(uniform|vertexAttrib)\df$/.test(k) ? a.map(v => v === undefined ? NaN : note(v)) : a.map(note);        // no value is not 0 there
           } catch (e) { log.gave = e.message; }
           const r = f.apply(host, a);
           if (!log.gave) try {
@@ -274,14 +273,33 @@
     if (d && d.set) Object.defineProperty(C.prototype, k, { ...d, set(v) { d.set.call(this, v); const l = of.get(this); if (l && l.resized) l.resized(); } });
   }
 
+  // As text, for a file. Pictures and shapes are mostly far smaller when zipped: what gets much smaller is, and marked with a 1.
+  const text = b => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
+  async function pack(G) {
+    const out = [];
+    for (const [type, b] of G.blobs) {
+      const z = b.length > 4096 && window.CompressionStream ? new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()) : b;
+      out.push(z.length < .8 * b.length ? [type, text(z), 1] : [type, text(b)]);
+    }
+    return { ...G, blobs: out };
+  }
+
+  // Two ways to fill a canvas of which there are no commands to write down. It is at least said.
+  function other(canvas, ctx, name, why) {
+    const log = { canvas, frames: [], now: [], list: [], gave: null, first: [canvas.width, canvas.height] }, f = ctx[name];
+    ctx[name] = function (...a) { log.drew = true; log.gave = why; return f.apply(this, a); };
+    logs.push(log);
+  }
   const seen = new WeakSet(), get = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (kind, o) {
     const c = get.call(this, kind, o);
     if (c && /^(experimental-)?webgl2?$/.test(kind) && !seen.has(c)) { seen.add(c); try { watch(this, c, kind.replace('experimental-', '')); } catch (_) {} }
     if (c && kind === '2d' && !seen.has(c)) { seen.add(c); try { watch2d(this, c); } catch (_) {} }
+    if (c && kind === 'bitmaprenderer' && !seen.has(c)) { seen.add(c); other(this, c, 'transferFromImageBitmap', 'it shows pictures made elsewhere (bitmaprenderer)'); }
+    if (c && kind === 'webgpu' && !seen.has(c)) { seen.add(c); other(this, c, 'getCurrentTexture', 'drawn with WebGPU, which we do not follow'); }
     return c;
   };
-  if (window.OffscreenCanvas) {                 // one that is used as a helper on the page itself; in a worker we do not see it
+  if (window.OffscreenCanvas) {                 // one that is used as a helper on the page itself; in a worker: worker.js
     const off = OffscreenCanvas.prototype.getContext;
     OffscreenCanvas.prototype.getContext = function (kind, o) {
       const c = off.call(this, kind, o);
@@ -295,6 +313,10 @@
     frame() { for (const l of logs) { l.frames.push(l.now); l.now = []; if (l.settle) try { l.settle(); } catch (e) { l.gave = l.gave || e.message; } } window.__motionkGL.n++; },
     n: 0,
     has: el => logs.some(l => l.canvas === el && !l.gave && drew(l)),
+    about(el) { const l = logs.find(l => l.canvas === el); return l ? { gave: l.gave, drew: !!drew(l) } : null; },
+    // drawn on since we last asked? 1: yes, and it keeps its drawing. 2: yes, and it is emptied once it was shown
+    fresh(el, look) { const l = logs.find(l => l.canvas === el); if (!l || !(l.fresh || l.gave)) return 0; if (!look) l.fresh = false; return l.kind === '2d' || !l.attrs || l.attrs.preserveDrawingBuffer ? 1 : 2; },
+    pack,
     all(ids) {                                 // a canvas made late missed the first frames: its list is filled up at the front
       return { blobs, urls, tex: [...tex], bitmaps, canvases: logs.filter(l => ids.get(l.canvas) !== undefined && drew(l)).map(l => ({
         id: ids.get(l.canvas), kind: l.kind, attrs: l.attrs, size: l.first, gave: l.gave, note: l.note, names, self: l.self, rest: l.rest, late: window.__motionkGL.n - l.frames.length, frames: l.gave ? [] : l.frames })) };

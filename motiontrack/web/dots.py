@@ -29,6 +29,7 @@ async def _play(page, start, stop):
             await tab.add_init_script(path=os.path.join(HERE, 'dots.js'))
             await tab.route(re.compile(r'^https?:'), lambda r: r.abort())          # the drawing needs nothing from the net
             await tab.goto(Path(page).resolve().as_uri(), wait_until='domcontentloaded')
+            await tab.evaluate('() => window.__motionkReady')
             info = await tab.evaluate('() => window.__motionkInfo || null')
             if not info:
                 raise ValueError('no canvas in this page can be played (a page made before this existed has to be recreated first)')

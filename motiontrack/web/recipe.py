@@ -8,8 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-FACTS = r"""(ids) => { const out = {}, exact = (a, b) => Math.abs(parseFloat(a) - b) < 1 ? parseFloat(a) : b;      // offset sizes are whole px
-  for (const id of ids) { const e = document.querySelector(`[data-mk="${id}"]`); if (!e) continue;
+FACTS = r"""(ids) => { const find = (id, r = document) => r.querySelector(`[data-mk="${id}"]`) || [...r.querySelectorAll('*')].reduce((a, e) => a || (e.shadowRoot && find(id, e.shadowRoot)), null);      // also in a shadow DOM
+  const out = {}, exact = (a, b) => Math.abs(parseFloat(a) - b) < 1 ? parseFloat(a) : b;      // offset sizes are whole px
+  for (const id of ids) { const e = find(id); if (!e) continue;
     const s = getComputedStyle(e), r = e.getBoundingClientRect(), up = []; let clip = false, n = e.parentElement;
     for (let k = 0; n && k < 12; k++, n = n.parentElement) { if (n.dataset.mk) up.push(+n.dataset.mk); if (k < 2 && /hidden|clip/.test(getComputedStyle(n).overflow)) clip = true; }
     const t = (e.innerText || '').trim();

@@ -24,7 +24,7 @@ from .recorder import record_page, replay_bundle
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NUM = re.compile(r'(?<![\w#.])-?\d+(?:\.\d+)?(?:e-?\d+)?')
-STEP = ('#here', '#text', 'display', 'visibility', 'pointer-events', 'position')
+STEP = ('#here', '#text', '#shadow', '#value', 'display', 'visibility', 'pointer-events', 'position')
 NONE = {'transform': 'matrix(1, 0, 0, 1, 0, 0)', 'translate': '0px 0px', 'scale': '1 1', 'rotate': '0deg'}
 
 
@@ -246,6 +246,16 @@ def fit(bundle):
                 show={}, **(dict(gl=gl) if gl else {})), W
 
 
+def missing(W, size):
+    """Canvases that are not in our copy: [[id, the share of the picture they fill at most, %, why], ...], the largest first."""
+    out = []
+    for id, why in W['uncopied']:
+        seen = [fr['box'][str(id)] for fr in W['frames'] if str(id) in fr['box']]
+        part = lambda x, y, w, h: max(0, min(size[0], x + w) - max(0, x)) * max(0, min(size[1], y + h) - max(0, y))
+        out.append([id, round(100 * max((part(*b) for b in seen), default=0) / (size[0] * size[1])), why])
+    return sorted(out, key=lambda m: -m[1])
+
+
 def _page(still, M):
     js = Path(HERE, 'player.js').read_text(encoding='utf-8').replace('/*MOTION*/', json.dumps(M, separators=(',', ':')).replace('</', '<\\/'))
     k = still.rfind('</body>')
@@ -358,11 +368,11 @@ def follow_scroll(places, size=(1440, 900)):
     return ev
 
 
-def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start=1.6, say=lambda text, frac: None):
+def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start=1.6, say=lambda text, frac: None, gpu=None):
     """Record, fit, rebuild and compare. Returns the summary that is also written to out/result.json."""
     ref, test = os.path.join(out, 'original'), os.path.join(out, 'ours')
     say('Recording the site', 0.05)
-    record_page(url, ref, fps=fps, frame_count=int(seconds * fps), viewport=size, collect_hints=False, watch=True,
+    record_page(url, ref, fps=fps, frame_count=int(seconds * fps), viewport=size, collect_hints=False, watch=True, gpu=gpu,
                 inputs=scroll_inputs(seconds, fps, scroll, start, size))
     say('Working out how everything moves', 0.4)
     M, W = fit(ref)
@@ -376,7 +386,7 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
     replay_bundle(ref, probe, override=dict(kind='document', path=path), collect_hints=False, watch=True, frame_limit=1, inputs=[])
     moved = {(c['id'], c['p']) for c in M['ch']}
     M['pins'], M['show'] = _pins(W, probe, moved)
-    glmotion.settle(path, M)
+    glmotion.settle(path, M, gpu=gpu)
     Path(path).write_text(_page(still, M), encoding='utf-8')
     say('Playing our version', 0.6)
     replay_bundle(ref, test, override=dict(kind='document', path=path), collect_hints=False, watch=True, inputs=[])
@@ -391,7 +401,8 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
         canvas.append(dict(id=c['id'], points=c['points'], note=c.get('note'), held=glmotion.held(c), off=v, off_median=round(float(np.median(s)), 2) if s else None, off_worst=max(s) if s else None))
     r = dict(url=url, canvas=canvas, uncopied=W['uncopied'], frames=len(off), fps=fps, off=[round(v, 3) for v in off], off_median=round(float(np.median(off)), 2),
              off_worst=round(max(off), 2), worst_frame=int(np.argmax(off)), checked=round(float(np.mean(cover)), 1),
-             channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray, wrong=wrong)
+             channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray, wrong=wrong,
+             missing=missing(W, size))
     Path(out, 'result.json').write_text(json.dumps(r), encoding='utf-8')
     Path(out, 'motion.json').write_text(json.dumps(dict(M, names=W['names'])), encoding='utf-8')
     return r
@@ -406,7 +417,7 @@ def _pins(W, probe, moved):
             continue
         want, got = W['last'][id], P['last'][k]
         for p, v in want.items():
-            if p in ('#text', 'pointer-events') or p[0] == ':' or (id, p) in moved or v == got.get(p):
+            if p in ('#text', '#shadow', 'pointer-events') or p[0] == ':' or (id, p) in moved or v == got.get(p):
                 continue
             if v != 'inherit' or got.get(p) is not None:
                 pins.append([id, p, v])
@@ -421,11 +432,16 @@ def main():
     ap.add_argument('--scroll', type=int, default=1500, help='how far to scroll, px')
     ap.add_argument('--start', type=float, default=1.6, help='when to start scrolling, s')
     ap.add_argument('--fps', type=int, default=30)
+    ap.add_argument('--gpu', action='store_true', default=None, help='draw with the graphics card: for sites that refuse to run without one, and for heavy scenes')
     o = ap.parse_args()
     import time
     t0 = time.time()
-    r = recreate(o.url, o.out, o.seconds, o.scroll, o.fps, start=o.start, say=lambda t, f: print(f'{time.time() - t0:5.0f}s {t}', flush=True))
+    r = recreate(o.url, o.out, o.seconds, o.scroll, o.fps, start=o.start, gpu=o.gpu, say=lambda t, f: print(f'{time.time() - t0:5.0f}s {t}', flush=True))
     print(f'{time.time() - t0:5.0f}s', {k: v for k, v in r.items() if k not in ('off', 'wrong')}, file=sys.stdout)
+    for _, part, why in r['missing']:
+        print(f'MISSING in our copy: a canvas that fills up to {part}% of the picture ({why})')
+    if r['checked'] < 95:
+        print(f"Only {r['checked']}% of the picture could be compared, the numbers above say nothing about the rest")
 
 
 if __name__ == '__main__':

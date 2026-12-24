@@ -131,6 +131,8 @@ def test_no_score_when_almost_nothing_was_compared():
     assert v['off_percent'] is None and v['worst_percent'] is None and 'no score' in v['check'][0]
     v = site.verdict(dict(take, checked=80.0, off_median=.4))
     assert v['off_percent'] == .4 and not any('no score' in c for c in v['check'])
+    v = site.verdict(dict(take, checked=80.0, uncopied=['more data than we keep (it fills up to 90% of the picture)']))
+    assert 'missing in our copy' in v['check'][0] and '90%' in v['check'][0]                  # before anything else
 
 
 def test_nothing_is_nothing_in_any_unit():
