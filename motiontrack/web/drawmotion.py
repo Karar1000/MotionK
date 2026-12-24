@@ -29,7 +29,7 @@ def _kind(a):
     if type(a) is dict:
         if 'v' in a:
             return 'v', len(a['v'])
-        for k in 'pdum':
+        for k in ('p', 'd', 'u', 'm', 'bm'):
             if k in a:
                 return k
         return json.dumps(a)

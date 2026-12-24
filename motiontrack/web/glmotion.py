@@ -18,7 +18,7 @@ number = lambda a: isinstance(a, (int, float)) and not isinstance(a, bool)
 def _shape(op):
     """The command without its numbers and data: frames with equal shapes give the same commands."""
     name, back, on, args = op
-    f = lambda a: '#' if number(a) else ('v', a.get('t'), len(a['v'])) if isinstance(a, dict) and 'v' in a else next(iter(a)) if isinstance(a, dict) and ('b' in a or 'u' in a) else json.dumps(a)
+    f = lambda a: '#' if number(a) else ('v', a.get('t'), len(a['v'])) if isinstance(a, dict) and 'v' in a else next(iter(a)) if isinstance(a, dict) and ('b' in a or 'u' in a or 'bm' in a) else json.dumps(a)
     return name, back, on, tuple(f(a) for a in (args or []))
 
 
@@ -145,7 +145,7 @@ def _embed(bundle, G):
     left = [i for i in want.values() if G['urls'][i].startswith('http')]
     for c in G['canvases'] if left else []:
         story = json.dumps(c['frames'])
-        if any(f'{{"u": {i}}}' in story for i in left):
+        if any(f'{{"u": {i}}}' in story for i in left) or any(b[0].get('u') in left and f'{{"bm": {n}}}' in story for n, b in enumerate(G.get('bitmaps', []))):
             c['note'] = c.get('note') or 'a picture in it is not in our copy, only its address: it can be missing when the copy is opened from disk'
 
 
@@ -158,4 +158,4 @@ def fit(bundle, total, dt):
     _embed(bundle, G)
     flat = sum(c['kind'] == '2d' and not c['gave'] for c in G['canvases'])
     good = [drawmotion.fit_canvas(c, total, dt, max(8, 80 // flat)) if c['kind'] == '2d' else fit_canvas(c, total, dt) for c in G['canvases'] if not c['gave']]
-    return (dict(blobs=G['blobs'], urls=G.get('urls', []), tex=G.get('tex', []), canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]
+    return (dict(blobs=G['blobs'], urls=G.get('urls', []), tex=G.get('tex', []), bitmaps=G.get('bitmaps', []), canvases=good) if good else None), [[c['id'], c['gave']] for c in G['canvases'] if c['gave']]

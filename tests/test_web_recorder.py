@@ -323,6 +323,27 @@ def test_timers_follow_the_frame_clock(tmp_path):
     assert notes[0] == notes[1] == swaps[0]
 
 
+TASKS = """<!doctype html><body><div id=z></div><script>
+const log = [], put = (w, v) => { log.push([w, Math.round(performance.now()), v]); z.dataset.log = JSON.stringify(log); }, stop = new AbortController(), late = new AbortController();
+scheduler.postTask(() => { put('ran'); return 7; }, { delay: 250 }).then(v => put('answer', v));
+scheduler.postTask(() => { put('throws'); throw new Error('no'); }, { delay: 300, priority: 'background' }).catch(e => put('caught', e.message));
+scheduler.postTask(() => put('never'), { delay: 200, signal: stop.signal }).catch(e => put('stopped', e.name));
+scheduler.postTask(() => put('with a signal'), { delay: 120, signal: late.signal }).then(() => late.abort());
+setTimeout(() => stop.abort(), 100); setTimeout(() => put('timer'), 249);
+scheduler.postTask(() => put('at once'));
+</script></body>"""
+
+
+def test_tasks_that_wait_follow_the_frame_clock(tmp_path):
+    html, got = tmp_path / 'tasks.html', []
+    html.write_text(TASKS, encoding='utf-8')
+    for run in ('a', 'b'):
+        record_page(html.as_uri(), str(tmp_path / run), fps=30, frame_count=12, viewport=(200, 200), watch=True)
+        got.append(json.loads(re.search(r'data-log="([^"]*)"', (tmp_path / run / 'still.html').read_text(encoding='utf-8'))[1].replace('&quot;', '"')))
+    assert got[0] == got[1] == [['at once', 0, None], ['stopped', 100, 'AbortError'], ['with a signal', 120, None], ['timer', 249, None],
+                                ['ran', 250, None], ['answer', 250, 7], ['throws', 300, None], ['caught', 300, 'no']]
+
+
 LATE = """<!doctype html><html><head><style>
 div { position:absolute; width:50px; height:50px; background:#000 } @keyframes up { 0% { transform:translateY(20%) } }
 #pad { left:100px; top:40px; height:40px; padding:30px 0; transform-box:content-box; background:#00f; animation:up 1s linear both }
