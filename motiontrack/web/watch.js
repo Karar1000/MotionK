@@ -213,5 +213,32 @@
     }
     return best ? best.slice(1) : [innerWidth / 2, innerHeight - 2];
   }
-  window.__motionkWatch = { arm, read, still, at, away };
+  // The button of a screen that a site waits behind ("Enter"), where it is, and whether it is ours to press. `say`: the words
+  // on it, when somebody told us. Otherwise only words that mean coming in count, on a button that is really in the way.
+  const SURE = /^(click |tap |press )?(to )?enter( (the )?(site|website|experience|world|studio))?( with(out)? (sound|audio|music))?$|^(continue |start |explore |proceed )?with(out)? (sound|audio|music)$/i;
+  const MAYBE = /^(click |tap |press )?(to )?(start|begin|explore|discover|launch|continue|play|let.?s go|go)( (the )?(site|website|experience|journey|now))?$/i;
+  const PERSONAL = /\b(age|aged|years?|birth(day)?|1[68]\+?|21\+?|adults?|cookies?|terms|agree|accept|consent|privacy|password|log ?in|sign ?(in|up)|e-?mail|subscribe|buy|pay)\b/i;      // that is for a person to answer
+  function gate(say) {
+    const deep = (x, y) => { let e = document.elementFromPoint(x, y); for (let r; e && (r = shadow(e)) && (r = r.elementFromPoint(x, y)) && r !== e;) e = r; return e; };
+    const on = (e, h) => { for (; h; h = above(h)) if (h === e) return true; return false; };
+    const words = e => (e.innerText || e.ariaLabel || '').trim().replace(/\s+/g, ' ').replace(/^(.+?)(?: \1)+$/i, '$1');
+    const place = e => { const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; return r.width > 4 && r.height > 4 && x > 0 && y > 0 && x < innerWidth && y < innerHeight ? [x, y] : null; };
+    const open = e => { const p = place(e); return !!p && on(e, deep(...p)); };
+    const all = everyone(document.body), press = all.filter(e => e.matches('a,button,[role=button]') || (e.textContent.length < 60 && getComputedStyle(e).cursor === 'pointer'));
+    const seen = e => { for (let n = e; n; n = above(n)) if (+getComputedStyle(n).opacity < .5) return false; return getComputedStyle(e).visibility !== 'hidden'; };
+    const found = press.filter(e => e.textContent.length < 120 && (say ? words(e).toLowerCase() === say.toLowerCase() : SURE.test(words(e)) || MAYBE.test(words(e))) && open(e) && seen(e));
+    if (!found.length) return null;
+    const best = found.find(e => /without|no (sound|audio)/i.test(words(e))) || found.find(e => SURE.test(words(e))) || found[0], [x, y] = place(best), text = words(best);
+    if (say) return { text, x, y, press: true };
+    const link = best.closest('a[href]'), leads = link && new URL(link.href, location.href).href.split('#')[0] !== location.href.split('#')[0];
+    // in the way: the page cannot be scrolled, and what else could be pressed (outside the screen with our button) is covered
+    const root = document.documentElement, fixed = root.scrollHeight <= innerHeight + 2 || /hidden|clip/.test(getComputedStyle(root).overflowY + getComputedStyle(document.body).overflowY);
+    let screen = best; while (above(screen) && above(screen) !== document.body && above(screen) !== root) screen = above(screen);
+    const others = press.filter(e => place(e) && !on(screen, e)), covered = others.length && others.every(e => !open(e));
+    if (leads || !fixed || !(covered || (SURE.test(text) && !others.some(open)))) return null;
+    let near = best; while (above(near) && above(near) !== document.body && (near.getBoundingClientRect().width < innerWidth * .5 || near.getBoundingClientRect().height < innerHeight * .5)) near = above(near);
+    const asks = everyone(near).some(e => e.matches('input:not([type=hidden]),select,textarea') && open(e)) || best.closest('form') || PERSONAL.test(near.innerText || '');
+    return { text, x, y, press: !asks };
+  }
+  window.__motionkWatch = { arm, read, still, at, away, gate };
 })();

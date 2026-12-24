@@ -33,6 +33,7 @@ def main():
     p.add_argument('--seconds', type=float)
     p.add_argument('--scroll', type=int)
     p.add_argument('--start', type=float)
+    p.add_argument('--enter')
     o = ap.parse_args(argv)
     from . import server
     from .store import Session
@@ -51,7 +52,7 @@ def main():
     from . import camera, site
     try:
         if s.web:
-            print(site.verdict(site.run(s, *(getattr(o, k, None) for k in ('seconds', 'scroll', 'start')))), flush=True)
+            print(site.verdict(site.run(s, *(getattr(o, k, None) for k in ('seconds', 'scroll', 'start', 'enter')))), flush=True)
         else:
             print(camera.verdict(camera.run(s, o.lens_mm)), flush=True)
     except Exception as e:

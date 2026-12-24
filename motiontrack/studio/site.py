@@ -132,6 +132,7 @@ def make_take(folder, r, size, asked):
                 names={i: name(M['names'], i) for i in ids}, boxes=boxes, clean=sum(m['ease'] is not None for m in mv),
                 canvas=[dict(id=c['id'], points=c['points'], note=c.get('note'), off_median=c['off_median'], off_worst=c['off_worst']) for c in r.get('canvas', [])],
                 uncopied=[f'{why} (it fills up to {part}% of the picture)' for _, part, why in r['missing']] if 'missing' in r else [why for _, why in r.get('uncopied', [])],
+                entered=r.get('entered'), waits=r.get('waits'),
                 astray=[dict(name=name(M['names'], i), px=px, frame=f) for i, px, f in r['astray'][:6]])
 
 
@@ -168,6 +169,10 @@ def verdict(take):
     """What the agent gets back: small, and it says what deserves a second look."""
     look, ok, bad = [], scored(take), wrong(take)
     look += [f'a canvas is missing in our copy: {why}' for why in take.get('uncopied', [])]
+    if take.get('waits'):
+        look.append(f"the site waits behind a button '{take['waits']}' that was not pressed, so this is only what comes before it: ask the person, then record again with enter")
+    if take.get('entered'):
+        look.append(f"pressed '{take['entered']['text']}' to get in, at {take['entered']['frame'] / take['fps']:.1f} s")
     if not ok:
         look.append('almost nothing could be compared, so there is no score: judge it by eye')
     if ok and take['off_worst'] > 1:
@@ -187,16 +192,16 @@ def verdict(take):
                 clean=f"{take['clean']}/{len(take['moves'])} moves have a clean curve", check=look or ['nothing stands out'])
 
 
-def run(s, seconds=None, scroll=None, start=None):
+def run(s, seconds=None, scroll=None, start=None, enter=None):
     """Record the session's site, rebuild its motion and add the result."""
     from ..web.replica import recreate
     src = s.meta['source']
-    src.update({k: v for k, v in dict(seconds=seconds, scroll=scroll, start=start).items() if v is not None})
+    src.update({k: v for k, v in dict(seconds=seconds, scroll=scroll, start=start, enter=enter).items() if v is not None})
     s.meta['frames'] = list(range(int(src['seconds'] * src['fps'])))
     s.save()
     folder = f'site/{time.strftime("%H%M%S")}-{os.getpid()}'
     size = (s.meta['W'], s.meta['H'])
-    r = recreate(src['url'], os.path.join(s.dir, folder), src['seconds'], src['scroll'], src['fps'], size, src['start'],
+    r = recreate(src['url'], os.path.join(s.dir, folder), src['seconds'], src['scroll'], src['fps'], size, src['start'], enter=src.get('enter') or 'auto',
                  say=lambda text, frac: s.add('motionk', 'progress', text=text, frac=frac))
     take = dict(make_take(os.path.join(s.dir, folder), r, size, src['scroll']), folder=folder)
     _shrink(os.path.join(s.dir, folder))

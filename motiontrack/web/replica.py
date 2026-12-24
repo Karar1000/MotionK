@@ -368,11 +368,12 @@ def follow_scroll(places, size=(1440, 900)):
     return ev
 
 
-def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start=1.6, say=lambda text, frac: None, gpu=None):
-    """Record, fit, rebuild and compare. Returns the summary that is also written to out/result.json."""
+def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start=1.6, say=lambda text, frac: None, gpu=None, enter='auto'):
+    """Record, fit, rebuild and compare. Returns the summary that is also written to out/result.json. `enter`: the words on
+    the button a site waits behind; 'auto' finds the usual ones; None presses nothing."""
     ref, test = os.path.join(out, 'original'), os.path.join(out, 'ours')
     say('Recording the site', 0.05)
-    record_page(url, ref, fps=fps, frame_count=int(seconds * fps), viewport=size, collect_hints=False, watch=True, gpu=gpu,
+    record_page(url, ref, fps=fps, frame_count=int(seconds * fps), viewport=size, collect_hints=False, watch=True, gpu=gpu, enter=enter,
                 inputs=scroll_inputs(seconds, fps, scroll, start, size))
     say('Working out how everything moves', 0.4)
     M, W = fit(ref)
@@ -402,7 +403,7 @@ def recreate(url, out, seconds=5.0, scroll=1500, fps=30, size=(1440, 900), start
     r = dict(url=url, canvas=canvas, uncopied=W['uncopied'], frames=len(off), fps=fps, off=[round(v, 3) for v in off], off_median=round(float(np.median(off)), 2),
              off_worst=round(max(off), 2), worst_frame=int(np.argmax(off)), checked=round(float(np.mean(cover)), 1),
              channels=len(M['ch']), eased=sum(c['kind'] == 'eased' for c in M['ch']), traced=sum(c['kind'] == 'traced' for c in M['ch']), astray=astray, wrong=wrong,
-             missing=missing(W, size))
+             missing=missing(W, size), entered=W.get('entered'), waits=W.get('waits'))
     Path(out, 'result.json').write_text(json.dumps(r), encoding='utf-8')
     Path(out, 'motion.json').write_text(json.dumps(dict(M, names=W['names'])), encoding='utf-8')
     return r
@@ -433,11 +434,17 @@ def main():
     ap.add_argument('--start', type=float, default=1.6, help='when to start scrolling, s')
     ap.add_argument('--fps', type=int, default=30)
     ap.add_argument('--gpu', action='store_true', default=None, help='draw with the graphics card: for sites that refuse to run without one, and for heavy scenes')
+    ap.add_argument('--enter', default='auto', help='the words on the button the site waits behind (the usual ones are found without this)')
+    ap.add_argument('--no-enter', dest='enter', action='store_const', const=None, help='press nothing')
     o = ap.parse_args()
     import time
     t0 = time.time()
-    r = recreate(o.url, o.out, o.seconds, o.scroll, o.fps, start=o.start, gpu=o.gpu, say=lambda t, f: print(f'{time.time() - t0:5.0f}s {t}', flush=True))
+    r = recreate(o.url, o.out, o.seconds, o.scroll, o.fps, start=o.start, gpu=o.gpu, enter=o.enter, say=lambda t, f: print(f'{time.time() - t0:5.0f}s {t}', flush=True))
     print(f'{time.time() - t0:5.0f}s', {k: v for k, v in r.items() if k not in ('off', 'wrong')}, file=sys.stdout)
+    if r['entered']:
+        print(f"Pressed '{r['entered']['text']}' to get in, at {r['entered']['frame'] / r['fps']:.1f} s")
+    if r['waits']:
+        print(f"The site waits behind a button '{r['waits']}' that was not pressed: more --seconds, or --enter \"{r['waits']}\" if you want it pressed")
     for _, part, why in r['missing']:
         print(f'MISSING in our copy: a canvas that fills up to {part}% of the picture ({why})')
     if r['checked'] < 95:
