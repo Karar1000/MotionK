@@ -37,7 +37,8 @@ TOOLS = [
           'compare the two, in the background (two to six minutes). Then call wait.', ['session'], session=_S,
           seconds={'type': 'number', 'description': 'How long to record. Default 6.'},
           scroll={'type': 'integer', 'description': 'How far to scroll, px. Default 1500; 0 for only the intro.'},
-          start={'type': 'number', 'description': 'When to start scrolling, s. Default 1.6; later for a long intro.'}),
+          start={'type': 'number', 'description': 'When to start scrolling, s. Default 1.6; later for a long intro.'},
+          enter={'type': 'string', 'description': 'The words on a button the site waits behind. Usual ones (Enter) are found and pressed without this. For an age check, cookies or terms, ask the person first.'}),
     _tool('wait', 'Wait for the person or the running job, whichever comes first. Returns what is new, what the '
           'person has decided in total, and the next step.', ['session'], session=_S,
           seconds={'type': 'number', 'description': 'Longest wait. Default 45, at most 300.'}),
@@ -104,9 +105,9 @@ def recreate_site(a, resolve=None):
     s = Session(a['session'])
     if not s.web:
         raise ValueError('this session is footage: use track_camera')
-    seconds, scroll, start = (a.get(k) for k in ('seconds', 'scroll', 'start'))
+    seconds, scroll, start, enter = (a.get(k) for k in ('seconds', 'scroll', 'start', 'enter'))
     check_recording(seconds, scroll, start, s.meta['source']['seconds'])
-    return _job(s, 'recreate', *(f'--{k}={v}' for k, v in (('seconds', seconds), ('scroll', scroll), ('start', start)) if v is not None))
+    return _job(s, 'recreate', *(f'--{k}={v}' for k, v in (('seconds', seconds), ('scroll', scroll), ('start', start), ('enter', enter)) if v is not None))
 
 
 def _next(new, steer, busy, web=False):

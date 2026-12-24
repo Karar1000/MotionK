@@ -239,6 +239,30 @@ def _schedule_input(cdp, ev):
     return asyncio.create_task(coro)
 
 
+class _Gate:
+    """A site that waits behind a button ("Enter") is waited for, entered once, and its recording starts over from there:
+    the events asked for come after it, and as many frames. `say` is the text on the button, or 'auto'."""
+    LOOK, CALM = 3, 3                                     # look every so many frames; press when it was there that often, in one place
+
+    def __init__(self, say, frames, size):
+        self.say, self.limit, self.size = say, frames, size
+        self.seen, self.entered, self.waits, self.origin = [], None, None, 0
+
+    async def frame(self, page, i):
+        """The events that belong to the way in, by frame, or None."""
+        if not self.say or self.entered or i % self.LOOK or i >= self.limit:
+            return None
+        g = await page.evaluate('say => window.__motionkWatch.gate(say)', None if self.say == 'auto' else self.say)
+        self.waits = g and g['text']
+        near = lambda a, b: a['text'] == b['text'] and abs(a['x'] - b['x']) < 2 and abs(a['y'] - b['y']) < 2
+        self.seen = (self.seen if self.seen and g and near(self.seen[-1], g) else []) + ([g] if g else [])
+        if len(self.seen) < self.CALM or not g['press']:
+            return None
+        at = dict(x=round(g['x']), y=round(g['y']))
+        self.entered, self.waits, self.origin = dict(text=g['text'], frame=i + 6), None, i + 6
+        return {i: [dict(type='pointermove', **at)], i + 3: [dict(type='pointerdown', button=0, **at)], i + 5: [dict(type='pointerup', button=0, **at)]}
+
+
 async def _aim(page, ev, height):
     """Give an event that names an element (`mk`, the watcher's number) or `away` (from which element) its place on the screen."""
     if 'away' in ev:
@@ -288,6 +312,7 @@ async def _record_page_async(
     pictures=True,
     change=None,
     gpu=None,
+    enter=None,
 ):
     out_dir = os.path.abspath(out_dir)
     frames_dir = os.path.join(out_dir, 'frames')
@@ -441,8 +466,9 @@ async def _record_page_async(
                 break
 
         try:
-            for i in range(int(frame_count)):
-                t_ms, at = i * dt_ms, f'frame {i} of {int(frame_count)}'
+            gate, way_in, given, i = _Gate(enter if watch and not ov_spec else None, int(frame_count), viewport), {}, [], -1
+            while (i := i + 1) < int(frame_count) + gate.origin:
+                t_ms, at = i * dt_ms, f'frame {i} of {int(frame_count) + gate.origin}'
                 await soon(page.evaluate('(t) => window.__motionk && window.__motionk.setTime(t)', t_ms), at)
 
                 # Deterministically step CSS/WAAPI animations on the exact frame clock so
@@ -486,7 +512,9 @@ async def _record_page_async(
                     }
                     hints_fh.write(json.dumps(row, separators=(',', ':')) + '\n')
 
-                for ev in events_by_frame.get(i, ()):
+                way_in = await gate.frame(page, i) or way_in
+                for ev in way_in.get(i, []) + (events_by_frame.get(i - gate.origin, []) if not gate.entered or i >= gate.origin else []):
+                    given.append(dict(ev, frame=i))
                     if 'mk' in ev or 'away' in ev:       # aimed at an element: where is it in this very frame?
                         await _aim(page, ev, viewport[1])
                     pending_inputs.append(_schedule_input(cdp, ev))
@@ -500,7 +528,7 @@ async def _record_page_async(
                 if still.get('gl') is not None:
                     Path(os.path.join(out_dir, 'gl.json')).write_text(json.dumps(still.pop('gl'), separators=(',', ':')), encoding='utf-8')
                 Path(os.path.join(out_dir, 'still.html')).write_text('<!doctype html>\n' + still.pop('html'), encoding='utf-8')
-                Path(os.path.join(out_dir, 'watch.json')).write_text(json.dumps(dict(frames=watched, **still), separators=(',', ':')), encoding='utf-8')
+                Path(os.path.join(out_dir, 'watch.json')).write_text(json.dumps(dict(frames=watched, entered=gate.entered, waits=gate.waits, **still), separators=(',', ':')), encoding='utf-8')
         finally:
             pending_inputs += workers
             for t in pending_inputs:
@@ -516,6 +544,9 @@ async def _record_page_async(
             else:
                 await ctx.close()
                 await browser.close()
+
+    if gate.entered:                                 # what was really done, and when
+        events, frame_count = given, int(frame_count) + gate.origin
 
     # Write inputs.jsonl
     with open(os.path.join(out_dir, 'inputs.jsonl'), 'w', encoding='utf-8') as fh:
