@@ -110,19 +110,23 @@
     // in 2D what is drawn first in this frame may be something else in the next: between two unlike frames only what follows a known easing moves on
     const run = (k, t, show) => { const s = seg(k), j = k - s.at, free = t; if (flat) t = Math.min(t, (s.at + s.n - 1) * M.dt); s.ops.forEach(op => give(op, t, j, show, t / M.dt - k, free)); };
     const keeps = s => g.keeps || (s && s.keeps);
+    // a WebGL frame that builds on the last one, or that the next one builds on, is given once and at its own time
+    const once = k => g.free ? !g.free[k] : keeps(seg(k));
     const go = t => {
       const k = Math.min(F - 1, Math.max(0, Math.floor(t / M.dt + 1e-6)));
       if (now < 0) start();
       if (k < now) { const s = seg(k); if (!keeps(s) && s && s === seg(now) && k > s.at) now = k - 2; else start(); }
       if (!gl) return;
       let last = k; while (last && !g.drawn[last]) last--;
-      if (k === now && k && g.drawn[k] && !keeps(seg(k))) run(k, t, true);
-      while (now < k) { now++; run(now, now < k ? now * M.dt : t, g.since ? now >= g.since[last] : now === last || g.attrs.preserveDrawingBuffer); }
+      if (k === now && k && g.drawn[k] && !(flat ? keeps(seg(k)) : once(k))) run(k, t, true);
+      while (now < k) { now++; run(now, now < k || (!flat && once(now)) ? now * M.dt : t, g.since ? now >= g.since[last] : now === last || g.attrs.preserveDrawingBuffer); }
     };
     go.again = () => { now = -1; };
+    Object.assign(go, { g, start: () => { start(); return gl; }, run: k => run(k, k * M.dt, true) });
     return go;
   };
   const stages = M.gl ? M.gl.canvases.filter(g => el[g.id] && el[g.id].tagName === 'CANVAS').map(stage) : [];
+  if ('__motionkStages' in window) window.__motionkStages = stages;       // for steady.js, while the copy is made
   let asked = 0;
   function seek(t) {
     asked = t;

@@ -1,8 +1,10 @@
 """Motion inside a WebGL canvas. `glwatch.js` writes down every command the page gave the graphics card; here the frames
 that give the same commands become one list, and the numbers that change between them become curves, like the curves
 of any other element. player.js gives the commands again, with those curves and without the page's scripts."""
+import asyncio
 import base64
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urljoin
@@ -11,6 +13,7 @@ from . import drawmotion
 
 FLOAT = re.compile(r'uniform(\d|Matrix\d(x\d)?)fv?$|vertexAttrib\df|clearColor$|blendColor$')
 SCREEN = re.compile(r'draw(Arrays|Elements|Range)|clear$')
+HERE = os.path.dirname(os.path.abspath(__file__))
 FINE = 2e-5                 # a curve may be off by this share of the value's own range: small dots show small errors
 number = lambda a: isinstance(a, (int, float)) and not isinstance(a, bool)
 
@@ -47,9 +50,48 @@ def _draws(frames):
 
 
 def _keeps(c, frames):
-    """Whether a frame may build on what an earlier one left behind (trails, fluids): then no frame may be given twice."""
-    return bool((c['attrs'] or {}).get('preserveDrawingBuffer')) or any(
-        name == 'beginTransformFeedback' or name == 'bindFramebuffer' and a[1] is not None for ops in frames[1:] for name, _, _, a in ops)
+    """Whether a frame may build on what an earlier one left behind (trails, fluids): then no frame may be given twice.
+    2: only because it draws into hidden pictures, which a glow does as well. `settle` finds out."""
+    if (c['attrs'] or {}).get('preserveDrawingBuffer') or any(op[0] == 'beginTransformFeedback' for ops in frames[1:] for op in ops):
+        return 1
+    return 2 * any(op[0] == 'bindFramebuffer' and op[3][1] is not None or op[0].startswith('copyTex') for ops in frames[1:] for op in ops)
+
+
+async def _steady(page, ids, seconds):
+    from playwright.async_api import async_playwright
+
+    from .recorder import _CHROMIUM_ARGS
+    async with async_playwright() as p:
+        b = await p.chromium.launch(headless=True, args=[a for a in _CHROMIUM_ARGS if 'begin-frame' not in a and 'deterministic' not in a])
+        try:
+            tab, out = await b.new_page(), {}
+            await tab.add_init_script('window.__motionk = {}; window.__motionkStages = null')      # the player waits for us
+            await tab.add_init_script(path=os.path.join(HERE, 'steady.js'))
+            await tab.route(re.compile(r'^https?:'), lambda r: r.abort())
+            await tab.goto(Path(page).resolve().as_uri(), wait_until='domcontentloaded')
+            await tab.evaluate('() => window.__motionkReady')
+            for i in ids:
+                out[i] = await asyncio.wait_for(tab.evaluate('([i, ms]) => window.__motionkSteady(i, ms)', [i, 1000 * seconds / len(ids)]), 2 * seconds)
+            return out
+        finally:
+            await b.close()
+
+
+def settle(page, M, seconds=60):
+    """Find the frames of a recording in which a scene with hidden pictures does not build on its last frame, so that the
+    player may draw it at any moment. What is not proven in time stays as it is: held at the recorded frames."""
+    ask = {c['id']: c for c in M.get('gl', {}).get('canvases', []) if c.get('keeps') == 2}
+    if not ask:
+        return
+    try:
+        got = asyncio.run(_steady(page, list(ask), seconds))
+    except Exception:                                    # smoothness is not worth losing the copy
+        return
+    for i, free in got.items():
+        if any(free):
+            ask[i].update(keeps=0, free=free)
+            for s in ask[i]['segs']:
+                s['keeps'] = int(not all(free[s['at']:s['at'] + max(1, s['n'] - 1)]))      # the last one may be held for what follows; to jump back that does not matter
 
 
 def _moving(op):
@@ -147,6 +189,13 @@ def _embed(bundle, G):
         story = json.dumps(c['frames'])
         if any(f'{{"u": {i}}}' in story for i in left) or any(b[0].get('u') in left and f'{{"bm": {n}}}' in story for n, b in enumerate(G.get('bitmaps', []))):
             c['note'] = c.get('note') or 'a picture in it is not in our copy, only its address: it can be missing when the copy is opened from disk'
+
+
+def held(c):
+    """How many frames of this canvas the player shows as they were recorded, with no movement in between."""
+    if 'free' in c:
+        return c['free'][1:].count(0)
+    return len(c['drawn']) if c.get('keeps') else sum(s['n'] for s in c['segs'] if s.get('keeps'))
 
 
 def fit(bundle, total, dt):
