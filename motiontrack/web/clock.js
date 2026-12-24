@@ -123,6 +123,19 @@
       window.cancelIdleCallback = function cancelIdleCallback(id) { if (!timers.delete(Number(id))) un(id); };
     }
   }
+  // a task that is to wait (scheduler.postTask with a delay) waits on the same clock; one without a delay runs at once, as ever
+  if (mine && window.scheduler && scheduler.postTask) {
+    const post = scheduler.postTask;
+    Object.getPrototypeOf(scheduler).postTask = function postTask(f, o) {
+      const ms = Number(o && o.delay), sig = o && o.signal;
+      if (!(ms > 0) || typeof f !== 'function' || (sig && sig.aborted)) return post.apply(this, arguments);
+      return new Promise((ok, no) => {
+        const off = () => { stop(id); no(sig.reason); };
+        const id = later(() => { if (sig) sig.removeEventListener('abort', off); try { ok(f()); } catch (e) { no(e); } }, ms, [], false);
+        if (sig) sig.addEventListener('abort', off, { once: true });
+      });
+    };
+  }
   async function setTime(ms) {
     ms = Number(ms); started = true;
     const inside = [];

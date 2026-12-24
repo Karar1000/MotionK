@@ -54,6 +54,11 @@
   const data = [], bytes = i => data[i] || (data[i] = (([type, s]) => {
     const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); return type === 'ArrayBuffer' ? b.buffer : new window[type](b.buffer); })(M.gl.blobs[i]));
   const pics = M.gl ? (M.gl.urls || []).map((u, i) => Object.assign(new Image(), (M.gl.tex || []).includes(i) && u[0] === 'h' ? { crossOrigin: 'anonymous' } : {}, { src: u })) : [], cut = {};
+  // Pictures the page made with createImageBitmap are made again, the same way. Until one is there an empty picture stands in.
+  const bms = M.gl ? (M.gl.bitmaps || []).map(() => new Image()) : [], making = bms.map(async (_, i) => {
+    const [s, cut, how] = M.gl.bitmaps[i];
+    try { if ('u' in s) await pics[s.u].decode(); bms[i] = await createImageBitmap('u' in s ? pics[s.u] : new Blob([bytes(s.b)], { type: s.type }), ...(cut || []), how); } catch (_) {}
+  });
   const picture = ([b, w, h]) => {            // pixels that were copied, as something that can be drawn
     if (cut[b]) return cut[b];
     const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -73,7 +78,7 @@
         if (v === null || typeof v !== 'object') return v;
         if ('c' in v) { const c = g.ch[v.c], u = c.kind === 'eased' ? free : t; return 'i' in v ? read(c, u, 1)[v.i] : read(c, u); }
         if ('k' in v) return v.l && part && j + 1 < v.k.length ? v.k[j] + (v.k[j + 1] - v.k[j]) * part : one(v.k[j]);
-        if ('o' in v) return objs[v.o]; if ('s' in v) return objs[v.s].canvas; if ('u' in v) return pics[v.u]; if ('p' in v) return picture(v.p);
+        if ('o' in v) return objs[v.o]; if ('s' in v) return objs[v.s].canvas; if ('u' in v) return pics[v.u]; if ('bm' in v) return bms[v.bm]; if ('p' in v) return picture(v.p);
         if ('d' in v) return new ImageData(new Uint8ClampedArray(bytes(v.d[0]).buffer), v.d[1], v.d[2]);
         return 'm' in v ? new DOMMatrix(v.m) : v.v;
       };
@@ -91,8 +96,8 @@
       if (on && name === 'size') { [objs[on].canvas.width, objs[on].canvas.height] = args; return; }
       if (name === 'size') { [el[g.id].width, el[g.id].height] = args; return; }
       const host = on ? objs[on] : gl; if (!host || !host[name]) return;
-      const a = (args || []).flatMap(v => v === null || typeof v !== 'object' ? [v] : 'o' in v ? [objs[v.o] || null] : 'b' in v ? [bytes(v.b)] : 'u' in v ? [pics[v.u]] : 'v' in v ? [v.t ? new window[v.t](v.v) : v.v] :
-        'k' in v ? (w => [w !== null && typeof w === 'object' ? 'b' in w ? bytes(w.b) : 'u' in w ? pics[w.u] : w.t ? new window[w.t](w.v) : w.v : w])(v.k[j]) : /v$/.test(name) ? [new Float32Array(at(g.ch[v.c], t, 1))] : at(g.ch[v.c], t, 1));
+      const a = (args || []).flatMap(v => v === null || typeof v !== 'object' ? [v] : 'o' in v ? [objs[v.o] || null] : 'b' in v ? [bytes(v.b)] : 'u' in v ? [pics[v.u]] : 'bm' in v ? [bms[v.bm]] : 'v' in v ? [v.t ? new window[v.t](v.v) : v.v] :
+        'k' in v ? (w => [w !== null && typeof w === 'object' ? 'b' in w ? bytes(w.b) : 'u' in w ? pics[w.u] : 'bm' in w ? bms[w.bm] : w.t ? new window[w.t](w.v) : w.v : w])(v.k[j]) : /v$/.test(name) ? [new Float32Array(at(g.ch[v.c], t, 1))] : at(g.ch[v.c], t, 1));
       if (name === 'bindFramebuffer' && (a[0] === 0x8D40 || a[0] === 0x8CA9)) fb = a[1];
       if (!show && !fb && /^(draw(Arrays|Elements|Range)|clear$)/.test(name)) return;
       const r = host[name](...a); if (back) objs[back] = r;
@@ -130,7 +135,9 @@
   if (stages.length) window.__motionkInfo = { frames: M.gl.canvases[0].drawn.length, dt: M.dt };
   window.__motionkSeek = seek; seek(0);
   const fonts = stages.length ? M.gl.canvases.flatMap(g => g.fonts || []) : [];
-  if (pics.length || fonts.length) window.__motionkReady = Promise.race([window.__motionk && window.__motionk.wait ? window.__motionk.wait(6000) : new Promise(r => setTimeout(r, 6000)), Promise.all(
-    [...pics.map(p => p.decode().catch(() => {})), ...fonts.map(f => document.fonts.load(f).catch(() => {}))])]).then(() => { stages.forEach(s => s.again()); seek(asked); });
+  // what comes over the network may never arrive; what is in this file does, however long it takes
+  const inside = making.filter((_, i) => 'b' in M.gl.bitmaps[i][0]);
+  if (pics.length || fonts.length || bms.length) window.__motionkReady = Promise.all([...inside, Promise.race([window.__motionk && window.__motionk.wait ? window.__motionk.wait(6000) : new Promise(r => setTimeout(r, 6000)), Promise.all(
+    [...making, ...pics.map(p => p.decode().catch(() => {})), ...fonts.map(f => document.fonts.load(f).catch(() => {}))])])]).then(() => { stages.forEach(s => s.again()); seek(asked); });
   if (!window.__motionk && !M.hold) { let t0; const go = t => { t0 ??= t; seek(Math.min(t - t0, M.dt * (M.scroll.length - 1))); if (t - t0 < M.dt * M.scroll.length) requestAnimationFrame(go); }; Promise.resolve(window.__motionkReady).then(() => requestAnimationFrame(go)); }
 })(/*MOTION*/);

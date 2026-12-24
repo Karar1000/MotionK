@@ -27,6 +27,7 @@
   // A video runs on while we look at it, so the page is given the very frame we kept (frame).
   const shots = new WeakMap();
   function texture(v, log) {
+    if (window.ImageBitmap && v instanceof ImageBitmap) { if (!v.width) return null; const b = bitmap(v); return b ? { pic: b } : undefined; }
     if (v instanceof HTMLImageElement) {
       if (!v.complete || !v.naturalWidth) return null;             // not loaded: the browser draws nothing either
       const u = v.currentSrc || v.src; if (!/^(https?|data):/.test(u)) return undefined;
@@ -46,12 +47,52 @@
     if (!same) film += u.length; shots.set(v, got); return got;
   }
 
-  function pixels(src, format) {                // a picture used as a texture, as plain numbers
+  // An ImageBitmap no longer knows where it came from, and as plain numbers the pictures of one 3D model are more than we
+  // keep. So when a page makes one from a file (as three.js does for a .glb) or a picture, we remember that and how it was
+  // made, and the player makes it again.
+  const born = new WeakMap(), bitmaps = [], make = window.createImageBitmap, HOW = ['imageOrientation', 'premultiplyAlpha', 'colorSpaceConversion', 'resizeWidth', 'resizeHeight', 'resizeQuality'];
+  if (make) window.createImageBitmap = function createImageBitmap(...a) {
+    const src = a[0], from = src instanceof Blob ? { type: src.type } : src instanceof HTMLImageElement && /^(https?|data):/.test(src.currentSrc || src.src) ? { url: src.currentSrc || src.src } : null;
+    const got = make.apply(window, a);
+    if (!from) return got;
+    const o = a.length === 2 || a.length === 6 ? a[a.length - 1] : null, how = {};
+    if (o) for (const k of HOW) if (o[k] !== undefined) how[k] = o[k];
+    from.how = [a.length > 4 ? a.slice(1, 5).map(Number) : null, how];
+    const data = from.url ? null : src.arrayBuffer().catch(() => null);
+    return got.then(async b => { from.data = await data; if (from.url || from.data) born.set(b, from); return b; });
+  };
+  function bitmap(v) {                          // {bm: n}, the n-th bitmap the player has to make, or null
+    const f = born.get(v); if (!f) return null;
+    if (f.n === undefined) {
+      let s;
+      if (f.url) { let i = urls.indexOf(f.url); if (i < 0) i = urls.push(f.url) - 1; tex.add(i); s = { u: i }; } else s = { b: blob(f.data), type: f.type };
+      const all = [s, ...f.how], key = JSON.stringify(all), had = bitmaps.findIndex(b => JSON.stringify(b) === key);
+      f.n = had < 0 ? bitmaps.push(all) - 1 : had; f.data = null;
+    }
+    return { bm: f.n };
+  }
+  let lab = null;                               // what WebGL itself receives from a bitmap: a 2D canvas would change half clear colours
+  function received(v) {
+    lab = lab || get.call(document.createElement('canvas'), 'webgl');
+    const g = lab, t = g.createTexture(), f = g.createFramebuffer(), d = new Uint8Array(v.width * v.height * 4);
+    g.bindTexture(g.TEXTURE_2D, t); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, v);
+    g.bindFramebuffer(g.FRAMEBUFFER, f); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0);
+    g.readPixels(0, 0, v.width, v.height, g.RGBA, g.UNSIGNED_BYTE, d);
+    const wrong = g.getError(); g.deleteFramebuffer(f); g.deleteTexture(t);
+    if (wrong) throw new Error('a bitmap we could not read');
+    return d;
+  }
+
+  function pixels(src, format, gl) {            // a picture used as a texture (gl: by WebGL), as plain numbers
     const w = src.naturalWidth || src.videoWidth || src.width, h = src.naturalHeight || src.videoHeight || src.height;
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    const x = get.call(c, '2d', { willReadFrequently: true });
-    if (src instanceof ImageData) x.putImageData(src, 0, 0); else x.drawImage(src, 0, 0);
-    let d = new Uint8Array(x.getImageData(0, 0, w, h).data.buffer);
+    let d;
+    if (gl && window.ImageBitmap && src instanceof ImageBitmap) d = received(src);
+    else {
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const x = get.call(c, '2d', { willReadFrequently: true });
+      if (src instanceof ImageData) x.putImageData(src, 0, 0); else x.drawImage(src, 0, 0);
+      d = new Uint8Array(x.getImageData(0, 0, w, h).data.buffer);
+    }
     if (format === 0x1907) { const o = new Uint8Array(w * h * 3); for (let i = 0, j = 0; i < d.length; i += 4) { o[j++] = d[i]; o[j++] = d[i + 1]; o[j++] = d[i + 2]; } d = o; }
     else if (format !== 0x1908) throw new Error('a texture format we do not copy');
     return [w, h, { b: blob(d) }];
@@ -66,7 +107,7 @@
         let f; try { f = host[k]; } catch (_) { continue; }
         if (typeof f !== 'function' || SKIP.test(k)) continue;
         host[k] = function (...a) {
-          let args, name = k;
+          let args, name = k, set = [];
           if (!log.gave) try {
             if (canvas.width !== log.w || canvas.height !== log.h) put(log, 'size', null, 0, [log.w = canvas.width, log.h = canvas.height]);
             const last = a[a.length - 1];
@@ -75,7 +116,10 @@
               if (whole !== undefined) { if (whole) { args = [...a.slice(0, -1), whole.pic]; if (whole.frame) a = [...a.slice(0, -1), whole.frame]; } }
               else {
               if (a[a.length - 2] !== 0x1401 || k.endsWith('3D')) throw new Error('a texture type we do not copy');
-              const [w, h, data] = pixels(last, a[a.length - 3]);
+              const [w, h, data] = pixels(last, a[a.length - 3], true);
+              // WebGL does not turn or multiply a bitmap, but it does so with plain numbers; and those it expects in rows of a multiple of 4
+              const as = last instanceof ImageBitmap ? [[0x9240, false], [0x9241, false]] : []; if (a[a.length - 3] === 0x1907) as.push([0x0CF5, 1]);
+              set = as.map(([p, v]) => [p, v, gl.getParameter(p)]).filter(([, v, was]) => v !== was);
               const sub = k === 'texSubImage2D', wide = a.length > (sub ? 7 : 6);
               args = sub ? [...a.slice(0, 4), wide ? a[4] : w, wide ? a[5] : h, a[a.length - 3], a[a.length - 2], data] : [...a.slice(0, 3), wide ? a[3] : w, wide ? a[4] : h, 0, a[a.length - 3], a[a.length - 2], data];
               if (wide && (args[sub ? 4 : 3] !== w || args[sub ? 5 : 4] !== h)) throw new Error('part of a picture used as a texture');
@@ -95,7 +139,9 @@
             }
             const back = r && typeof r === 'object' ? id(r) : null;
             if (k === 'getUniformLocation' && back) names[back] = a[1];
+            for (const [p, v] of set) put(log, 'pixelStorei', null, 0, [p, v]);
             if (args && (k !== 'getUniformLocation' || back)) put(log, name, back, on, args);
+            for (const [p, , was] of set) put(log, 'pixelStorei', null, 0, [p, was]);
             if (k === 'getExtension' && r && !r.__motionk) { try { Object.defineProperty(r, '__motionk', { value: 1 }); wrap(r, back); } catch (_) {} }
           } catch (e) { log.gave = e.message; }
           return r;
@@ -127,6 +173,7 @@
   }
   const still = new WeakMap();                                     // pictures that never change are read once
   function picture(v) {
+    if (v instanceof ImageBitmap) { const b = bitmap(v); if (b) return b; }
     if (v instanceof HTMLImageElement || (window.SVGImageElement && v instanceof SVGImageElement)) {
       const u = v.currentSrc || v.src || (v.href && v.href.baseVal) || '';
       if (/^(https?|data):/.test(u)) { let i = urls.indexOf(u); if (i < 0) i = urls.push(u) - 1; return { u: i }; }
@@ -249,7 +296,7 @@
     n: 0,
     has: el => logs.some(l => l.canvas === el && !l.gave && drew(l)),
     all(ids) {                                 // a canvas made late missed the first frames: its list is filled up at the front
-      return { blobs, urls, tex: [...tex], canvases: logs.filter(l => ids.get(l.canvas) !== undefined && drew(l)).map(l => ({
+      return { blobs, urls, tex: [...tex], bitmaps, canvases: logs.filter(l => ids.get(l.canvas) !== undefined && drew(l)).map(l => ({
         id: ids.get(l.canvas), kind: l.kind, attrs: l.attrs, size: l.first, gave: l.gave, note: l.note, names, self: l.self, rest: l.rest, late: window.__motionkGL.n - l.frames.length, frames: l.gave ? [] : l.frames })) };
     },
   };
